@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "robot_id": "unitree.h1.reference",
+  "hardware_adapter": {
+    "id": "mujoco.tcp",
+    "interface_version": 1
+  },
+  "model": "models/humanoid/scene.xml",
+  "simulation_control": {
+    "position_kp_nm_per_rad": 200.0,
+    "position_kd_nm_s_per_rad": 5.0
+  },
+  "environment": "low barrier, narrow passage, and two steps",
+  "coordinate_frame": "base",
+  "observation_camera": {
+    "id": "simulator-scene",
+    "lookat": [1.2, 0.0, 0.85],
+    "distance": 5.4,
+    "azimuth": 140.0,
+    "elevation": -18.0
+  },
+  "capabilities": [
+    {"id": "manipulator", "interface_version": 1},
+    {"id": "joint_state_feedback", "interface_version": 1},
+    {"id": "gripper", "interface_version": 1},
+    {"id": "gripper.command", "interface_version": 1},
+    {"id": "motion.request", "interface_version": 1}
+  ],
+  "controlled_joints": [
+    "left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
+    "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle",
+    "torso",
+    "left_shoulder_pitch", "left_shoulder_roll", "left_shoulder_yaw", "left_elbow",
+    "right_shoulder_pitch", "right_shoulder_roll", "right_shoulder_yaw", "right_elbow"
+  ],
+  "gripper_joints": ["left_gripper_left", "left_gripper_right"],
+  "gripper_nominal_gap_m": 0.044
+}

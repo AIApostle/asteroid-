@@ -1,0 +1,17 @@
+schema_version=1
+id=asteroid.gripper-set
+version=0.1.0
+description=Moves a compatible robot gripper to a requested opening through Safety
+executable=bin/gripper-set
+runtime_min_version=0.1.0
+runtime_max_version=0.1.999
+required_capability=gripper@1
+required_capability=gripper.command@1
+permission=gripper.read
+permission=motion.request
+safety_requirement=requires_robot_enabled
+memory_limit_mb=16
+cpu_limit_percent=5
+goal_api_version=2
+goal_action=set-opening
+goal_schema_json={"set-opening":{"type":"object","properties":{"opening_meters":{"type":"number","minimum":0,"maximum":0.2},"duration_ms":{"type":"integer","minimum":100,"maximum":60000}},"required":["opening_meters","duration_ms"],"additionalProperties":false}}

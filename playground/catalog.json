@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "id": "asteroid.humanoid-wave",
+      "version": "0.1.0",
+      "description": "Raises the H1 left arm for a wave and returns it through Safety-validated motion",
+      "archive": "packages/asteroid.humanoid-wave-0.1.0.tar.gz",
+      "sha256": "70864178dcba3429427f0f92ab23d04865a8e30392882978cb11c4562b510cbe",
+      "required_capabilities": [
+        {
+          "id": "joint_state_feedback",
+          "interface_version": 1
+        },
+        {
+          "id": "motion.request",
+          "interface_version": 1
+        }
+      ]
+    }
+  ]
+}

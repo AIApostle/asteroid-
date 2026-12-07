@@ -1,0 +1,11 @@
+schema_version=1
+id=asteroid.status
+version=0.1.0
+description=Native lifecycle example exposing health and controlled shutdown
+executable=bin/status-skill
+runtime_min_version=0.1.0
+runtime_max_version=0.1.999
+required_capability=joint_state_feedback@1
+safety_requirement=does_not_command_hardware
+memory_limit_mb=32
+cpu_limit_percent=10

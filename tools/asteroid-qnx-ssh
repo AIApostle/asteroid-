@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Run the broker's read/goal commands on a QNX target over OpenSSH."""
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+
+COMMAND_ARITY = {"catalog": (0, 1), "goal": (3, 3), "goal-json": (4, 4),
+                 "goal-status": (2, 2)}
+HOST_PATTERN = re.compile(r"^[A-Za-z0-9._@:-]+$")
+
+
+def main() -> int:
+    host = os.environ.get("ASTEROID_QNX_HOST", "")
+    remote_skillctl = os.environ.get("ASTEROID_QNX_SKILLCTL", "/data/asteroid/bin/asteroid_skillctl")
+    ssh = os.environ.get("ASTEROID_SSH", "ssh")
+    if not HOST_PATTERN.fullmatch(host) or host.startswith("-"):
+        print("asteroid-qnx-ssh: set ASTEROID_QNX_HOST to a QNX SSH target", file=sys.stderr)
+        return 2
+    if not remote_skillctl.startswith("/") or "\n" in remote_skillctl:
+        print("asteroid-qnx-ssh: ASTEROID_QNX_SKILLCTL must be an absolute target path", file=sys.stderr)
+        return 2
+    args = sys.argv[1:]
+    if not args or args[0] not in COMMAND_ARITY:
+        print("asteroid-qnx-ssh: supports catalog, goal, goal-json, and goal-status only", file=sys.stderr)
+        return 2
+    minimum, maximum = COMMAND_ARITY[args[0]]
+    if not minimum <= len(args) - 1 <= maximum:
+        print("asteroid-qnx-ssh: wrong number of arguments", file=sys.stderr)
+        return 2
+    if args[0] in ("goal", "goal-json", "goal-status"):
+        identifiers = args[1:3]
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", item)
+               for item in identifiers):
+            print("asteroid-qnx-ssh: invalid skill or goal identifier", file=sys.stderr)
+            return 2
+    remote_command = shlex.join([remote_skillctl, *args])
+    command = [ssh, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", host,
+               remote_command]
+    try:
+        return subprocess.run(command, check=False).returncode
+    except OSError as error:
+        print(f"asteroid-qnx-ssh: could not run SSH client: {error}", file=sys.stderr)
+        return 127
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

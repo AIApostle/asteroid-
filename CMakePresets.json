@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "host-debug",
+      "displayName": "Ubuntu host debug",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/host-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "qnx-x86_64-debug",
+      "displayName": "QNX 8.0 x86_64 debug",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/qnx-x86_64-debug",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/qnx-x86_64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "host-debug",
+      "configurePreset": "host-debug"
+    },
+    {
+      "name": "qnx-x86_64-debug",
+      "configurePreset": "qnx-x86_64-debug"
+    }
+  ]
+}

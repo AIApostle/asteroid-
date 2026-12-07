@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "instruction": "Raise the left hand and wave",
+  "robot": {
+    "profile_id": "unitree.h1.reference",
+    "capabilities": [
+      "joint_state_feedback@1",
+      "motion.request@1",
+      "gripper@1"
+    ],
+    "available_skills": ["asteroid.humanoid-wave"],
+    "available_skill_actions": {
+      "asteroid.humanoid-wave": ["wave"]
+    }
+  },
+  "observation": {
+    "images": [],
+    "state": {"coordinate_frame": "base"}
+  }
+}

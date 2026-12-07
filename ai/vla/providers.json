@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "providers": [
+    {
+      "id": "google.gemini-robotics-er-2",
+      "api_version": 1,
+      "adapter": "google-gemini-er",
+      "model_role": "embodied_reasoner",
+      "model_id": "gemini-robotics-er-2-preview",
+      "model_version": "preview",
+      "description": "Gemini Robotics ER 2 task and skill-goal reasoning",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-robotics-er-2-preview:generateContent",
+      "auth_env": "GEMINI_API_KEY"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+/build/
+
+# Python environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Local credentials and machine-specific settings
+.env
+.env.*
+!.env.example
+CMakeUserPresets.json
+
+# Native build artifacts
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+/runtime/hello/asteroid-hello
+
+# Editor and OS files
+.idea/
+.DS_Store

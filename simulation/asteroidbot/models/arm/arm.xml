@@ -1,0 +1,131 @@
+
+<mujoco model="asteroid_6dof_arm">
+    <compiler angle="radian"/>
+    <option timestep="0.002" gravity="0 0 -9.81"/>
+
+    <visual>
+        <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3"/>
+    </visual>
+
+    <default>
+        <joint damping="2" armature="0.02"/>
+        <geom friction="1 0.1 0.1" condim="3"/>
+        <motor ctrllimited="true" ctrlrange="-30 30"/>
+    </default>
+
+    <worldbody>
+        <!-- Ground -->
+        <geom name="floor" type="plane"
+              size="2 2 0.1" rgba="0.25 0.28 0.32 1"/>
+
+        <!-- Work table -->
+        <body name="table" pos="0.55 0 0.08">
+            <geom name="table_top" type="box"
+                  size="0.35 0.35 0.04"
+                  rgba="0.35 0.35 0.38 1"/>
+        </body>
+
+        <!-- Object to pick up -->
+        <body name="target_cube" pos="0.55 0 0.145">
+            <freejoint/>
+            <geom name="cube" type="box"
+                  size="0.025 0.025 0.025"
+                  mass="0.15" rgba="0.9 0.25 0.15 1"/>
+        </body>
+
+        <!-- Robot base -->
+        <body name="base" pos="0 0 0.12">
+            <geom type="cylinder" size="0.09 0.06"
+                  rgba="0.2 0.25 0.3 1"/>
+
+            <!-- Joint 1: Base rotation -->
+            <body name="shoulder" pos="0 0 0.12">
+                <joint name="joint1_base" type="hinge"
+                       axis="0 0 1" range="-3.14 3.14"/>
+                <geom type="cylinder" size="0.065 0.06"
+                      rgba="0.2 0.45 0.8 1"/>
+
+                <!-- Joint 2: Shoulder pitch -->
+                <body name="upper_arm" pos="0 0 0">
+                    <joint name="joint2_shoulder" type="hinge"
+                           axis="0 1 0" range="-2.0 2.0"/>
+                    <geom type="capsule"
+                          fromto="0 0 0 0.28 0 0"
+                          size="0.035" rgba="0.2 0.45 0.8 1"/>
+
+                    <!-- Joint 3: Elbow -->
+                    <body name="forearm" pos="0.28 0 0">
+                        <joint name="joint3_elbow" type="hinge"
+                               axis="0 1 0" range="-2.5 2.5"/>
+                        <geom type="capsule"
+                              fromto="0 0 0 0.24 0 0"
+                              size="0.028" rgba="0.2 0.45 0.8 1"/>
+
+                        <!-- Joint 4: Wrist rotation -->
+                        <body name="wrist_roll" pos="0.24 0 0">
+                            <joint name="joint4_wrist_roll" type="hinge"
+                                   axis="1 0 0" range="-3.14 3.14"/>
+                            <geom type="sphere" size="0.025" mass="0.02"
+                                  rgba="0.2 0.45 0.8 1"/>
+
+                            <!-- Joint 5: Wrist pitch -->
+                            <body name="wrist_pitch" pos="0 0 0">
+                                <joint name="joint5_wrist_pitch" type="hinge"
+                                       axis="0 1 0" range="-2.0 2.0"/>
+                                <geom type="sphere" size="0.022" mass="0.015"
+                                      rgba="0.2 0.45 0.8 1"/>
+
+                                <!-- Joint 6: Wrist yaw -->
+                                <body name="wrist_yaw" pos="0 0 0">
+                                    <joint name="joint6_wrist_yaw" type="hinge"
+                                           axis="0 0 1" range="-3.14 3.14"/>
+                                    <geom type="sphere" size="0.02" mass="0.012"
+                                          rgba="0.2 0.45 0.8 1"/>
+
+                                    <!-- Gripper body -->
+                                    <body name="gripper" pos="0.09 0 0">
+                                        <geom type="box"
+                                              size="0.045 0.035 0.018"
+                                              rgba="0.3 0.3 0.3 1"/>
+
+                                        <!-- Left finger -->
+                                        <body name="left_finger" pos="0.035 0.035 0">
+                                            <joint name="gripper_left"
+                                                   type="slide" axis="0 1 0"
+                                                   range="-0.025 0.005"/>
+                                            <geom type="box"
+                                                  size="0.04 0.008 0.012"
+                                                  rgba="0.8 0.8 0.8 1"/>
+                                        </body>
+
+                                        <!-- Right finger -->
+                                        <body name="right_finger" pos="0.035 -0.035 0">
+                                            <joint name="gripper_right"
+                                                   type="slide" axis="0 -1 0"
+                                                   range="-0.025 0.005"/>
+                                            <geom type="box"
+                                                  size="0.04 0.008 0.012"
+                                                  rgba="0.8 0.8 0.8 1"/>
+                                        </body>
+                                    </body>
+                                </body>
+                            </body>
+                        </body>
+                    </body>
+                </body>
+            </body>
+        </body>
+    </worldbody>
+
+    <!-- Actuators: six arm joints and two gripper fingers -->
+    <actuator>
+        <position name="motor1" joint="joint1_base" kp="100"/>
+        <position name="motor2" joint="joint2_shoulder" kp="100"/>
+        <position name="motor3" joint="joint3_elbow" kp="80"/>
+        <position name="motor4" joint="joint4_wrist_roll" kp="30"/>
+        <position name="motor5" joint="joint5_wrist_pitch" kp="30"/>
+        <position name="motor6" joint="joint6_wrist_yaw" kp="30"/>
+        <position name="gripper_motor_left" joint="gripper_left" kp="200"/>
+        <position name="gripper_motor_right" joint="gripper_right" kp="200"/>
+    </actuator>
+</mujoco>

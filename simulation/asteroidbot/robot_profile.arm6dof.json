@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "robot_id": "asteroid.arm6dof.reference",
+  "hardware_adapter": {
+    "id": "mujoco.tcp",
+    "interface_version": 1
+  },
+  "model": "models/arm/arm.xml",
+  "environment": "work table with a target cube",
+  "coordinate_frame": "base",
+  "observation_camera": {
+    "id": "simulator-scene",
+    "lookat": [0.45, 0.0, 0.35],
+    "distance": 1.5,
+    "azimuth": 135.0,
+    "elevation": -20.0
+  },
+  "capabilities": [
+    {"id": "manipulator", "interface_version": 1},
+    {"id": "joint_state_feedback", "interface_version": 1},
+    {"id": "gripper", "interface_version": 1},
+    {"id": "gripper.command", "interface_version": 1},
+    {"id": "motion.request", "interface_version": 1}
+  ],
+  "controlled_joints": [
+    "joint1_base",
+    "joint2_shoulder",
+    "joint3_elbow",
+    "joint4_wrist_roll",
+    "joint5_wrist_pitch",
+    "joint6_wrist_yaw"
+  ],
+  "gripper_joints": ["gripper_left", "gripper_right"],
+  "gripper_nominal_gap_m": 0.054
+}
