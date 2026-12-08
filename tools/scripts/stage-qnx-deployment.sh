@@ -23,9 +23,11 @@ if [ ! -f "$robot_profile" ] || [ ! -f "$safety_policy" ]; then
 fi
 
 if [ ! -x "$build_dir/asteroid_supervisor" ] ||
+   [ ! -x "$build_dir/asteroid_guardian" ] ||
    [ ! -x "$build_dir/asteroid_hardware_service" ] ||
    [ ! -x "$build_dir/asteroid_safety_service" ] ||
    [ ! -x "$build_dir/asteroid_skill_manager" ] ||
+   [ ! -f "$source_root/tools/scripts/qnx-guardian-smoke.sh" ] ||
    [ ! -f "$build_dir/packages/asteroid.status/skill.manifest" ] ||
    [ ! -f "$build_dir/packages/asteroid.humanoid-wave/skill.manifest" ] ||
    [ ! -f "$build_dir/packages/asteroid.gripper-set/skill.manifest" ]; then

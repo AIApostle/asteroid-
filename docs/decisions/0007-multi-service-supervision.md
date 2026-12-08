@@ -41,11 +41,13 @@ and restart policy. The first version supports dependency-ordered startup,
 aggregate status, reverse-order shutdown, and `never` restart only.
 
 This decision does **not** make the Asteroid Supervisor a single point on which
-physical safety depends, nor does it approve boot-time autostart. The current
-Supervisor is one process and has no independent guardian. If it crashes, its
-children may continue running; it cannot report their state, shut them down, or
-reconcile them after a restart. No parent-death cleanup or actuator-inhibit
-behavior is currently implemented or verified.
+physical safety depends, nor does it approve boot-time autostart. An optional
+guardian prototype now starts it in a separate process group and, on Supervisor
+exit, attempts bounded process-group cleanup. It only detects process exit,
+not a hung Supervisor; descendants can escape the group. The installed
+crash/shutdown smoke test has passed in the isolated QNX 8.0 x86_64 QEMU guest,
+but this is not physical-hardware evidence. No actuator-inhibit behavior is
+implemented or verified.
 
 The `never` initial policy avoids silently restarting a process after an
 unknown hardware or Safety failure. A later policy can be selected explicitly
@@ -54,9 +56,9 @@ for services whose restart behavior is understood.
 ## Required production fault-containment design
 
 Before enabling boot-time service startup or using this topology with physical
-actuators, a separate decision and QNX-target evidence are required for an
-out-of-process guardian. The guardian must not be another peer that races to
-own the same services. Its design must establish:
+actuators, the guardian prototype needs QNX-target evidence and additional
+fault-containment design. The guardian must not be another peer that races to
+own the same services. The complete design must establish:
 
 - How it detects Supervisor exit or loss of health independently.
 - What happens to every child and to actuator authority when the Supervisor
@@ -70,10 +72,11 @@ own the same services. Its design must establish:
   heartbeat loss, process failure, or E-stop. Software supervision alone is
   not a substitute for a hardware E-stop and actuator watchdog.
 
-The guardian may use a QNX-native boot/process-management facility or another
-independent mechanism, but its availability and failure semantics must be
-verified on the supported QNX 8.0 target before selecting it. Do not assume
-that restarting the Supervisor alone recovers the platform safely.
+The prototype uses a QNX POSIX process group to contain managed descendants.
+Its basic QNX 8.0 x86_64 QEMU cleanup behavior is verified; production failure
+semantics, guardian crash, process escape, and hardware behavior still require
+validation. Do not assume that restarting the Supervisor alone recovers the
+platform safely.
 
 ## Consequences
 
@@ -87,11 +90,12 @@ that restarting the Supervisor alone recovers the platform safely.
 - Dependency failure propagation and shutdown order become explicit behavior
   that must be validated on QNX.
 - No automatic restart is introduced by this proposal's first implementation.
-- Boot-time autostart is blocked until the guardian and Supervisor-crash
-  behavior are decided, implemented, and tested.
+- Boot-time autostart remains blocked until guardian crash/hang behavior,
+  actuator inhibition, and recovery are implemented and tested.
 
 Option 1 and the initial `never` restart policy were selected for the initial
 coordinator on 2026-12-08. The bounded declarative config and multi-service
-startup/shutdown have since been exercised in QEMU. The production guardian,
-crash recovery, physical actuator watchdog, and boot integration remain
-unimplemented and unverified.
+startup/shutdown have since been exercised in QEMU. The guardian prototype and
+basic QNX 8.0 x86_64 QEMU crash/shutdown smoke test are verified; hang detection,
+recovery, physical actuator watchdog, and boot integration remain
+unimplemented.

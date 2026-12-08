@@ -78,6 +78,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     target_link_libraries(asteroid_supervisor PRIVATE asteroid_qnx_ipc
                           asteroid_identity_policy asteroid_supervisor_config)
 
+    add_executable(asteroid_guardian core/supervisor/guardian.cpp)
+    target_link_libraries(asteroid_guardian PRIVATE asteroid_common)
+
     add_executable(asteroid_hardware_service services/hardware/qnx/hardware_service.cpp)
     target_include_directories(asteroid_hardware_service PRIVATE core/ipc/include)
     target_link_libraries(asteroid_hardware_service PRIVATE asteroid_mujoco_adapter
@@ -172,6 +175,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     add_dependencies(asteroid_gripper_set_skill asteroid_skill_packages)
 
     install(TARGETS asteroid_ipc_server asteroid_ipc_client asteroid_supervisor
+            asteroid_guardian
             asteroid_simulator_probe asteroid_hardware_service asteroid_hardware_probe
             asteroid_safety_service asteroid_safety_probe asteroid_skill_manager
             asteroid_skillctl
@@ -190,6 +194,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
         USE_SOURCE_PERMISSIONS
     )
     install(PROGRAMS tools/scripts/qnx-ipc-smoke.sh
+                    tools/scripts/qnx-guardian-smoke.sh
         DESTINATION data/asteroid/bin
     )
     install(FILES runtime/security/identities.conf
@@ -225,7 +230,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                                asteroid_mujoco_adapter asteroid_simulator_probe)
     if(TARGET asteroid_ipc_server)
         list(APPEND ASTEROID_BUILD_TARGETS asteroid_mujoco_adapter asteroid_qnx_ipc
-             asteroid_ipc_server asteroid_ipc_client asteroid_supervisor asteroid_simulator_probe
+             asteroid_ipc_server asteroid_ipc_client asteroid_supervisor asteroid_guardian
+             asteroid_simulator_probe
              asteroid_hardware_service asteroid_hardware_probe asteroid_safety_service
              asteroid_safety_probe)
         list(APPEND ASTEROID_BUILD_TARGETS asteroid_skill_manager asteroid_skillctl

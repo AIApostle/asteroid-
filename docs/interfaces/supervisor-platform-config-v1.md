@@ -67,3 +67,25 @@ This interface does not yet install a QNX boot hook or provide a detached
 service-control endpoint. The Supervisor must currently be launched in the
 foreground; boot integration and an operator-facing CLI workflow are separate
 follow-up work.
+
+## Optional guardian prototype
+
+`asteroid_guardian` can launch the Supervisor as a root-owned process group and
+terminate remaining processes in that group when the Supervisor exits. It is
+not part of boot startup; use it only for isolated QNX integration testing:
+
+```sh
+/data/asteroid/bin/asteroid_guardian \
+  /data/asteroid/bin/asteroid_supervisor \
+  --platform-config /etc/asteroid/services.conf \
+  --identity-policy /etc/asteroid/identities.conf
+```
+
+The guardian detects process exit, not a hung/unresponsive Supervisor. It
+assumes managed descendants remain in the process group, cannot guarantee
+cleanup if a process escapes that group, and does not inhibit physical
+actuators or replace an independent hardware watchdog/E-stop. The installed
+`qnx-guardian-smoke.sh` passed in the isolated QNX 8.0 x86_64 QEMU guest for
+Supervisor SIGKILL cleanup and graceful guardian shutdown. This is not hardware
+or production fault-tolerance evidence. Boot-time autostart and physical motion
+remain blocked.
