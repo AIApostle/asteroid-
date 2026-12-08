@@ -1,0 +1,69 @@
+# Supervisor platform service configuration v1
+
+**Status:** Implemented and exercised in QEMU
+
+The QNX `asteroid_supervisor` accepts a declarative service list and owns each
+configured child process. Services remain separate processes and retain their
+existing QNX IPC names and protocols.
+
+## Invocation
+
+```sh
+/data/asteroid/bin/asteroid_supervisor \
+  --platform-config /etc/asteroid/services.conf \
+  --identity-policy /etc/asteroid/identities.conf
+```
+
+The caller must have `service.manage` in the identity policy. The config must
+be a regular file owned by root, not writable by group or others, and no larger
+than 16 KiB. It is read through one open file descriptor. The identity policy
+continues to define service UIDs and GIDs.
+
+## Format
+
+The UTF-8/ASCII-compatible file is whitespace-delimited. Blank lines and lines
+whose first non-whitespace character is `#` are ignored. Quoting, escaped
+whitespace, and inline comments are not supported. Executable paths and
+arguments must each be a single token.
+
+```text
+schema_version 1
+service hardware asteroid.hardware asteroid-hardware /data/asteroid/bin/asteroid_hardware_service - never --profile /etc/asteroid/robot_profile.json --host <mujoco-host> --port 7777 --identity-policy /etc/asteroid/identities.conf
+service safety asteroid.safety asteroid-safety /data/asteroid/bin/asteroid_safety_service hardware never --policy /etc/asteroid/safety_policy.conf --profile /etc/asteroid/robot_profile.json --identity-policy /etc/asteroid/identities.conf
+service skills asteroid.skill-manager asteroid-skill-manager /data/asteroid/bin/asteroid_skill_manager hardware,safety never --root /var/asteroid/skills --identity-policy /etc/asteroid/identities.conf
+```
+
+Replace `<mujoco-host>` with the host address reachable from the QNX guest; it
+is a documentation placeholder, not a literal accepted argument. Service
+records have this shape:
+
+```text
+service <id> <principal> <ipc-name> <absolute-executable> <dependencies|-> never [arguments...]
+```
+
+Configuration is bounded to 16 services, 32 arguments per service, 255 bytes
+per token, and 1024 bytes per line. IDs, principals, and IPC names are
+validated; IDs and IPC names must be unique. Dependency names must resolve,
+must not repeat, and must form an acyclic graph. The parser returns services in
+dependency order. Unknown directives, duplicate schema declarations,
+unsupported versions, and restart policies other than `never` are rejected.
+
+## Lifecycle behavior
+
+- Each service is started only after its declared dependencies register and
+  answer a health request with the expected child PID.
+- A startup failure stops the failed child and all already-started services in
+  reverse dependency order.
+- The Supervisor checks child exit and health every five seconds. Health loss
+  stops the remaining platform services; automatic restart is intentionally
+  disabled.
+- `status` prints health for each configured service. `stop`, EOF, `SIGINT`,
+  and `SIGTERM` request reverse-order shutdown, first through IPC and then
+  bounded `SIGTERM`/`SIGKILL` escalation.
+- The existing single-service command and identity-policy invocation remain
+  available.
+
+This interface does not yet install a QNX boot hook or provide a detached
+service-control endpoint. The Supervisor must currently be launched in the
+foreground; boot integration and an operator-facing CLI workflow are separate
+follow-up work.

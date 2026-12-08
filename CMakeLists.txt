@@ -36,6 +36,12 @@ add_library(asteroid_identity_policy
 target_include_directories(asteroid_identity_policy PUBLIC core/security/include)
 target_compile_features(asteroid_identity_policy PUBLIC cxx_std_17)
 
+add_library(asteroid_supervisor_config
+    core/supervisor/service_config.cpp
+)
+target_include_directories(asteroid_supervisor_config PUBLIC core/supervisor/include)
+target_compile_features(asteroid_supervisor_config PUBLIC cxx_std_17)
+
 add_executable(asteroid_hello runtime/hello/main.cpp)
 target_link_libraries(asteroid_hello PRIVATE asteroid_common)
 
@@ -69,7 +75,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
 
     add_executable(asteroid_supervisor core/supervisor/supervisor.cpp)
     target_include_directories(asteroid_supervisor PRIVATE core/security/include)
-    target_link_libraries(asteroid_supervisor PRIVATE asteroid_qnx_ipc asteroid_identity_policy)
+    target_link_libraries(asteroid_supervisor PRIVATE asteroid_qnx_ipc
+                          asteroid_identity_policy asteroid_supervisor_config)
 
     add_executable(asteroid_hardware_service services/hardware/qnx/hardware_service.cpp)
     target_include_directories(asteroid_hardware_service PRIVATE core/ipc/include)
@@ -202,11 +209,19 @@ if(BUILD_TESTING AND NOT CMAKE_SYSTEM_NAME STREQUAL "QNX")
     add_executable(asteroid_safety_motion_test tests/unit/safety_motion_test.cpp)
     target_link_libraries(asteroid_safety_motion_test PRIVATE asteroid_safety)
     add_test(NAME safety_motion_validation COMMAND asteroid_safety_motion_test)
+
+    add_executable(asteroid_supervisor_config_test
+        tests/unit/supervisor_config_test.cpp)
+    target_link_libraries(asteroid_supervisor_config_test PRIVATE
+        asteroid_supervisor_config)
+    add_test(NAME supervisor_config_validation
+        COMMAND asteroid_supervisor_config_test)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set(ASTEROID_BUILD_TARGETS asteroid_common asteroid_hardware_contracts asteroid_safety
-                               asteroid_skill_manifest asteroid_identity_policy asteroid_hello
+                               asteroid_skill_manifest asteroid_identity_policy
+                               asteroid_supervisor_config asteroid_hello
                                asteroid_mujoco_adapter asteroid_simulator_probe)
     if(TARGET asteroid_ipc_server)
         list(APPEND ASTEROID_BUILD_TARGETS asteroid_mujoco_adapter asteroid_qnx_ipc

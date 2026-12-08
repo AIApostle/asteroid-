@@ -18,6 +18,10 @@ bootstrap discovery, not a secured general registry.
 Requirements: CMake 3.21 or newer and a C++17 compiler. The presets use the
 standard Unix Makefiles generator; Ninja can be selected locally if installed.
 
+For the isolated QNX/QEMU virtual-humanoid workflow using Ninja and the
+`asteroid` host CLI, see
+[`docs/development/virtual-robot.md`](docs/development/virtual-robot.md).
+
 ```sh
 cmake --preset host-debug
 cmake --build --preset host-debug
@@ -258,8 +262,8 @@ for the package schema and current boundaries.
 ## Replaceable VLA providers
 
 Developers can switch the active skill-goal reasoning provider without changing
-the QNX services or compatible skills. The current provider API does not yet
-accept direct VLA action chunks. The configured prototype is Google's
+the QNX services or compatible skills. The provider API does not yet accept
+direct VLA action chunks. The configured cloud prototype is Google's
 `gemini-robotics-er-2-preview`, which proposes a high-level skill goal from the
 instruction, robot profile, installed skills, and optional image observations.
 It is an embodied-reasoning model, not Gemini's direct-action VLA. Its output
@@ -268,18 +272,29 @@ Asteroid capabilities, and Safety validates motion. Set `GEMINI_API_KEY` in the
 environment to make live Gemini API calls. Secrets do not go into the provider
 registry.
 
-Google's Gemini Robotics 2.5 is a separate direct-action VLA that is rolling
-out to robotics partners. Asteroid has no access or action adapter for it yet;
-the current H1 path uses ER 2 proposals, installed skills, Asteroid capability
-interfaces, and Safety-validated motion. See Google's
-[Gemini Robotics 2.5 announcement](https://deepmind.google/blog/gemini-robotics-2-5-accelerates-real-world-physical-intelligence/).
+Google identifies Gemini Robotics 2.5 as the direct-action VLA for robots,
+including humanoids. As of 2026-12-08, Google DeepMind lists it as early access
+via a waitlist; Asteroid has neither access nor its model-specific action
+adapter. Do not substitute ER 2 or ordinary Gemini models and call them a VLA.
+The current usable cloud path is ER 2 proposing constrained Asteroid skill
+goals; the installed skill and Safety Service retain control. See the official
+[Gemini Robotics models](https://deepmind.google/models/gemini-robotics/),
+[Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/),
+and [Gemini Robotics ER 2 page](https://deepmind.google/models/gemini-robotics/embodied-reasoning/).
 
 ```sh
 ./tools/asteroid-vla list
 # Enter the key without echoing it; the process uses GEMINI_API_KEY only in memory.
 read -s -p "Gemini API key: " GEMINI_API_KEY; export GEMINI_API_KEY; echo
 ./tools/asteroid-vla infer ./task-request.json
+unset GEMINI_API_KEY
 ```
+
+The key belongs in the **host shell environment** running `asteroid-vla` or
+`asteroid_task_broker.py`—not in the repository, provider JSON, QNX image, or
+QNX guest. The silent prompt above avoids shell history and does not print the
+key. For persistent use, use your OS credential manager/secret injection to set
+`GEMINI_API_KEY` for the host process rather than committing a `.env` file.
 
 To bind a request to the robot's live compatible skill catalog and dispatch a
 goal after reviewing provider output:
@@ -329,10 +344,15 @@ To register another Gemini ER model, provide its exact model ID and version:
 ./tools/asteroid-vla select google.gemini-er-2
 ```
 
-For a server implementing Asteroid's generic provider contract, use
-`--adapter asteroid-json-http` and supply its endpoint. The `select` command
-switches providers, and `list` shows the active model/version. The provider API,
-model access limits, response shape, and safety boundary are in the
+For a **local model server** implementing Asteroid's generic JSON provider
+contract, use `--adapter asteroid-json-http` and supply a loopback endpoint,
+then select it to switch from the cloud provider. This provides a local
+integration point, but Asteroid does not bundle local VLA weights or a local
+inference server. Local and cloud providers still produce constrained
+high-level proposals; direct action-chunk policies need a separate adapter and
+robot-specific validation. The `select` command switches providers, and `list`
+shows the active model/version. The provider API, model access limits, response
+shape, and safety boundary are in the
 [provider contract](docs/interfaces/vla-provider-api-v1.md).
 No Gemini API key is configured in the development environment yet, so live
 inference has not run.

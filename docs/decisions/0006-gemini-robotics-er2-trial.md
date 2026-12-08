@@ -1,7 +1,7 @@
 # Decision 0006: Gemini Robotics ER 2 as the first public model trial
 
 **Status:** Accepted for prototype  
-**Date:** 2026-11-19
+**Date:** 2026-12-08
 
 ## Context
 
@@ -12,8 +12,8 @@ not accept low-level action chunks.
 
 Google distinguishes Gemini Robotics ER 2, an embodied-reasoning model, from
 Gemini Robotics 2.5, a VLA that produces motor control. ER 2 is in public
-preview through Google AI Studio and Gemini API. As of 2026-11-20, Gemini
-Robotics 2.5 has been announced and is rolling out to robotics partners; Asteroid
+preview through Google AI Studio and Gemini API. As of 2026-12-08, Google
+DeepMind lists Gemini Robotics 2.5 as early access via a waitlist; Asteroid
 has neither model access nor a 2.5 action adapter. ER 2 is the practical fit
 for Asteroid's current high-level skill-goal boundary; it is not the active
 action-generating VLA policy.
@@ -53,4 +53,5 @@ its own profile mapping and deterministic validation boundary.
 - [Gemini API model availability and pricing](https://ai.google.dev/gemini-api/docs/pricing)
 - [Gemini Robotics ER 2 tool-calling example](https://ai.google.dev/gemini-api/docs/robotics-streaming)
 - [Gemini Robotics 2.5 partner rollout announcement](https://deepmind.google/blog/gemini-robotics-2-5-accelerates-real-world-physical-intelligence/)
+- [Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/)
 - [NVIDIA Isaac GR00T model family](https://www.nvidia.com/en-us/industries/robotics/isaac-groot/)

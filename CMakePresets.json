@@ -24,6 +24,25 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
       }
+    },
+    {
+      "name": "host-debug-ninja",
+      "displayName": "Ubuntu host debug (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "qnx-x86_64-debug-ninja",
+      "displayName": "QNX 8.0 x86_64 debug (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/qnx-x86_64-debug-ninja",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/qnx-x86_64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
     }
   ],
   "buildPresets": [
@@ -34,6 +53,23 @@
     {
       "name": "qnx-x86_64-debug",
       "configurePreset": "qnx-x86_64-debug"
+    },
+    {
+      "name": "host-debug-ninja",
+      "configurePreset": "host-debug-ninja"
+    },
+    {
+      "name": "qnx-x86_64-debug-ninja",
+      "configurePreset": "qnx-x86_64-debug-ninja"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "host-debug-ninja",
+      "configurePreset": "host-debug-ninja",
+      "output": {
+        "outputOnFailure": true
+      }
     }
   ]
 }

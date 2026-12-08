@@ -418,14 +418,20 @@ Do not create empty services solely to make the architecture diagram look comple
 
 The Supervisor is responsible for platform service lifecycle, not robot task intelligence.
 
-It should eventually:
+The accepted initial design is one local QNX lifecycle coordinator with
+separate service child processes and a bounded, versioned service
+configuration. It starts services in dependency order, detects startup and
+health failures, reports aggregate status, and shuts services down in reverse
+order. Its initial restart policy is `never`.
 
-- Start required services in dependency order.
-- Detect startup failures and unexpected process exits.
-- Track service health.
-- Apply restart policy where safe.
-- Support controlled shutdown.
-- Expose platform status.
+This process is not sufficient fault containment for a physical robot: if it
+crashes, children may survive and no independent recovery is currently
+implemented. Do not enable boot-time autostart or use this topology with
+physical actuators until an out-of-process guardian, Supervisor-crash
+reconciliation, and independent actuator inhibit/watchdog behavior have been
+decided and validated on QNX. The guardian must own recovery without competing
+with the Asteroid Supervisor for child ownership. See ADR 0007 and
+`docs/interfaces/supervisor-platform-config-v1.md`.
 
 Do not build a sophisticated distributed orchestrator for the first milestone. A local QNX process supervisor is sufficient.
 

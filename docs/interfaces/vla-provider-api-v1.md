@@ -81,16 +81,28 @@ provider returns a proposal only: `asteroid-vla infer` does not start the skill
 or send a motion request. The current host environment has no Gemini API key, so
 this configured provider has not yet completed a live inference call. The ER 2
 endpoint is an embodied-reasoning model, not a robot-specific action policy.
-Gemini Robotics 2.5, Google's direct action-generating VLA, is rolling out to
-robotics partners; Gemini Robotics On-Device 2 is available to selected
-trusted testers. Asteroid has no access or adapter for those models, and does
-not assume access through this integration.
+Google DeepMind currently describes Gemini Robotics 2.5 as its VLA and lists
+early access through a waitlist. Asteroid has no access or action adapter for
+it. Gemini Robotics On-Device 2 is a separate model and is not bundled. Do not
+treat the ER 2 proposal adapter as direct VLA motor control.
 Gemini Robotics ER 2 Streaming Preview is a separate stateful Live API endpoint
 with function calling, useful for a later observe/act/result session adapter;
 it still proposes Asteroid skill operations and is not the direct motor-action
 model. See the [Gemini Robotics model overview](https://deepmind.google/models/gemini-robotics/),
+[Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/),
+[Gemini Robotics ER 2 page](https://deepmind.google/models/gemini-robotics/embodied-reasoning/),
 [ER 2 streaming guide](https://ai.google.dev/gemini-api/docs/robotics-streaming),
 and [Gemini Robotics On-Device 2 model card](https://deepmind.google/models/model-cards/gemini-robotics-on-device-2/).
+
+## Local providers
+
+The `asteroid-json-http` adapter can call a local model gateway over loopback
+HTTP or any provider over HTTPS. A local gateway must implement the Asteroid
+JSON request/response contract and return a constrained skill-goal proposal.
+This is a provider integration, not a bundled local model: model weights,
+inference runtime, robot-specific action decoding, and direct-action VLA
+support are not included. Provider selection is interchangeable, but all model
+output remains untrusted and must pass Asteroid validation and Safety.
 
 NVIDIA Isaac GR00T is a viable alternative for an embodiment-specific VLA
 adapter. Its open VLA model emits action chunks from image, language, and robot
