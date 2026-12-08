@@ -43,11 +43,13 @@ aggregate status, reverse-order shutdown, and `never` restart only.
 This decision does **not** make the Asteroid Supervisor a single point on which
 physical safety depends, nor does it approve boot-time autostart. An optional
 guardian prototype now starts it in a separate process group and, on Supervisor
-exit, attempts bounded process-group cleanup. It only detects process exit,
-not a hung Supervisor; descendants can escape the group. The installed
-crash/shutdown smoke test has passed in the isolated QNX 8.0 x86_64 QEMU guest,
-but this is not physical-hardware evidence. No actuator-inhibit behavior is
-implemented or verified.
+exit or heartbeat timeout, attempts bounded process-group cleanup. The
+Supervisor emits heartbeats from its lifecycle loop, and the guardian treats
+three seconds without a heartbeat as unresponsive. Descendants can escape the
+group, and scheduling pauses can cause a containment shutdown. The installed
+crash, hang, and graceful-shutdown smoke test passed in the isolated QNX 8.0
+x86_64 QEMU guest; this is not physical-hardware evidence. No
+actuator-inhibit behavior is implemented or verified.
 
 The `never` initial policy avoids silently restarting a process after an
 unknown hardware or Safety failure. A later policy can be selected explicitly
@@ -72,11 +74,12 @@ own the same services. The complete design must establish:
   heartbeat loss, process failure, or E-stop. Software supervision alone is
   not a substitute for a hardware E-stop and actuator watchdog.
 
-The prototype uses a QNX POSIX process group to contain managed descendants.
-Its basic QNX 8.0 x86_64 QEMU cleanup behavior is verified; production failure
-semantics, guardian crash, process escape, and hardware behavior still require
-validation. Do not assume that restarting the Supervisor alone recovers the
-platform safely.
+The prototype uses a QNX POSIX process group to contain managed descendants
+and a pipe heartbeat to detect a stalled Supervisor. Its basic QNX 8.0 x86_64
+QEMU behavior is verified by the packaged crash/hang/shutdown smoke test;
+production failure semantics, guardian crash, process escape, scheduling
+behavior, and hardware behavior still require validation. Do not assume that
+restarting the Supervisor alone recovers the platform safely.
 
 ## Consequences
 
@@ -95,7 +98,8 @@ platform safely.
 
 Option 1 and the initial `never` restart policy were selected for the initial
 coordinator on 2026-12-08. The bounded declarative config and multi-service
-startup/shutdown have since been exercised in QEMU. The guardian prototype and
-basic QNX 8.0 x86_64 QEMU crash/shutdown smoke test are verified; hang detection,
-recovery, physical actuator watchdog, and boot integration remain
+startup/shutdown have since been exercised in QEMU. The guardian prototype
+detects missing heartbeats and has a packaged QNX 8.0 x86_64 QEMU test for
+crash/hang cleanup and graceful shutdown. Physical actuator watchdog,
+guardian-failure recovery, hardware validation, and boot integration remain
 unimplemented.

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <iostream>
+#include <limits>
 #include <poll.h>
 #include <spawn.h>
 #include <memory>
@@ -30,13 +31,77 @@ constexpr auto kStartupTimeout = std::chrono::seconds(5);
 constexpr auto kHealthCheckInterval = std::chrono::seconds(5);
 constexpr auto kGracefulShutdownTimeout = std::chrono::seconds(3);
 constexpr auto kForcedShutdownTimeout = std::chrono::seconds(1);
+constexpr const char* kGuardianHeartbeatEnvironment =
+    "ASTEROID_GUARDIAN_HEARTBEAT_FD";
 volatile std::sig_atomic_t stop_requested = 0;
+int guardian_heartbeat_fd = -1;
 
 void request_stop(int) {
     stop_requested = 1;
 }
 
+bool initialize_guardian_heartbeat() {
+    const char* value = std::getenv(kGuardianHeartbeatEnvironment);
+    if (value == nullptr) return true;
+
+    char* end = nullptr;
+    errno = 0;
+    const long parsed_fd = std::strtol(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || parsed_fd < 3 ||
+        parsed_fd > std::numeric_limits<int>::max()) {
+        asteroid::log(asteroid::LogLevel::error, "supervisor",
+                      "guardian heartbeat descriptor is invalid");
+        return false;
+    }
+
+    guardian_heartbeat_fd = static_cast<int>(parsed_fd);
+    const int descriptor_flags = fcntl(guardian_heartbeat_fd, F_GETFD);
+    const int status_flags = fcntl(guardian_heartbeat_fd, F_GETFL);
+    struct stat descriptor_metadata{};
+    if (descriptor_flags == -1 || status_flags == -1 ||
+        fstat(guardian_heartbeat_fd, &descriptor_metadata) == -1 ||
+        !S_ISFIFO(descriptor_metadata.st_mode) ||
+        (status_flags & O_ACCMODE) != O_WRONLY ||
+        fcntl(guardian_heartbeat_fd, F_SETFD, descriptor_flags | FD_CLOEXEC) == -1 ||
+        fcntl(guardian_heartbeat_fd, F_SETFL, status_flags | O_NONBLOCK) == -1 ||
+        unsetenv(kGuardianHeartbeatEnvironment) == -1) {
+        asteroid::log(asteroid::LogLevel::error, "supervisor",
+                      "could not initialize guardian heartbeat descriptor");
+        return false;
+    }
+
+    struct sigaction action{};
+    action.sa_handler = SIG_IGN;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGPIPE, &action, nullptr) == -1) {
+        asteroid::log(asteroid::LogLevel::error, "supervisor",
+                      "could not configure guardian heartbeat pipe handling");
+        return false;
+    }
+    return true;
+}
+
+void publish_guardian_heartbeat() {
+    if (guardian_heartbeat_fd < 0) return;
+
+    const char heartbeat = 'H';
+    ssize_t result = -1;
+    do {
+        result = write(guardian_heartbeat_fd, &heartbeat, sizeof(heartbeat));
+    } while (result == -1 && errno == EINTR);
+    if (result == static_cast<ssize_t>(sizeof(heartbeat))) return;
+
+    const std::string detail =
+        result == -1 ? std::strerror(errno) : "write returned an unexpected length";
+    asteroid::log(asteroid::LogLevel::error, "supervisor",
+                  std::string("guardian heartbeat failed: ") + detail);
+    close(guardian_heartbeat_fd);
+    guardian_heartbeat_fd = -1;
+    stop_requested = 1;
+}
+
 void pause_for_poll() {
+    publish_guardian_heartbeat();
     const timespec delay{0, 100'000'000};
     nanosleep(&delay, nullptr);
 }
@@ -316,6 +381,7 @@ int run_platform_services(const char* config_path, const char* identity_policy_p
     bool input_closed = false;
     auto next_health_check = std::chrono::steady_clock::now() + kHealthCheckInterval;
     while (!input_closed && !stop_requested) {
+        publish_guardian_heartbeat();
         for (std::size_t index = 0; index < running.size(); ++index) {
             int status = 0;
             if (child_exited(running[index].pid, status)) {
@@ -393,6 +459,9 @@ int run_platform_services(const char* config_path, const char* identity_policy_p
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (!initialize_guardian_heartbeat()) return EXIT_FAILURE;
+    publish_guardian_heartbeat();
+
     if (argc == 5 && std::strcmp(argv[1], "--platform-config") == 0 &&
         std::strcmp(argv[3], "--identity-policy") == 0) {
         return run_platform_services(argv[2], argv[4]);

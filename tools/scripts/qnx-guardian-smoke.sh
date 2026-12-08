@@ -92,6 +92,42 @@ fi
 if ! start_guardian; then
     exit 1
 fi
+kill -STOP "$supervisor_pid"
+attempt=0
+while [ "$attempt" -lt 15 ] && kill -0 "$guardian_pid" 2>/dev/null; do
+    sleep 1
+    attempt=$((attempt + 1))
+done
+if kill -0 "$guardian_pid" 2>/dev/null; then
+    kill -CONT "$supervisor_pid" 2>/dev/null || true
+    kill "$guardian_pid" 2>/dev/null || true
+    wait "$guardian_pid" 2>/dev/null || true
+    guardian_pid=""
+    cat "$log" >&2
+    echo "guardian did not contain a hung Supervisor" >&2
+    exit 1
+fi
+if wait "$guardian_pid"; then
+    echo "guardian returned success after the Supervisor stopped heartbeating" >&2
+    exit 1
+else
+    watchdog_status=$?
+fi
+guardian_pid=""
+if ! grep -q 'Supervisor heartbeat timed out' "$log"; then
+    cat "$log" >&2
+    echo "guardian exited without reporting a heartbeat timeout" >&2
+    exit 1
+fi
+if /data/asteroid/bin/asteroid_ipc_client health >/dev/null 2>&1; then
+    cat "$log" >&2
+    echo "managed IPC service survived hung Supervisor cleanup" >&2
+    exit 1
+fi
+
+if ! start_guardian; then
+    exit 1
+fi
 kill "$guardian_pid"
 if ! wait "$guardian_pid"; then
     cat "$log" >&2
@@ -107,4 +143,4 @@ if /data/asteroid/bin/asteroid_ipc_client health >/dev/null 2>&1; then
 fi
 
 cat "$log"
-echo "guardian contained managed processes after Supervisor crash and graceful shutdown (crash exit $guardian_status)"
+echo "guardian contained managed processes after crash, heartbeat timeout (exit $watchdog_status), and graceful shutdown (crash exit $guardian_status)"

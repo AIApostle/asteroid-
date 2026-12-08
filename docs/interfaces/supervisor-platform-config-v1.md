@@ -70,9 +70,13 @@ follow-up work.
 
 ## Optional guardian prototype
 
-`asteroid_guardian` can launch the Supervisor as a root-owned process group and
-terminate remaining processes in that group when the Supervisor exits. It is
-not part of boot startup; use it only for isolated QNX integration testing:
+`asteroid_guardian` launches the Supervisor as a root-owned process group and
+terminates remaining processes in that group when the Supervisor exits or
+stops heartbeating. Heartbeats are emitted by the Supervisor's lifecycle loop;
+the guardian declares it unresponsive after three seconds without one. On
+timeout it sends `SIGTERM`, waits five seconds, then sends `SIGKILL` and waits
+up to two more seconds. This watchdog is not part of boot startup; use it only
+for isolated QNX integration testing:
 
 ```sh
 /data/asteroid/bin/asteroid_guardian \
@@ -81,11 +85,12 @@ not part of boot startup; use it only for isolated QNX integration testing:
   --identity-policy /etc/asteroid/identities.conf
 ```
 
-The guardian detects process exit, not a hung/unresponsive Supervisor. It
-assumes managed descendants remain in the process group, cannot guarantee
+It assumes managed descendants remain in the process group, cannot guarantee
 cleanup if a process escapes that group, and does not inhibit physical
-actuators or replace an independent hardware watchdog/E-stop. The installed
-`qnx-guardian-smoke.sh` passed in the isolated QNX 8.0 x86_64 QEMU guest for
-Supervisor SIGKILL cleanup and graceful guardian shutdown. This is not hardware
-or production fault-tolerance evidence. Boot-time autostart and physical motion
-remain blocked.
+actuators or replace an independent hardware watchdog/E-stop. CPU starvation
+or a system pause longer than the heartbeat timeout can cause a containment
+shutdown. The installed `qnx-guardian-smoke.sh` verifies Supervisor SIGKILL
+cleanup, stopped-heartbeat cleanup, and graceful guardian shutdown in the
+isolated QNX 8.0 x86_64 QEMU guest. This is not hardware or production
+fault-tolerance evidence. Boot-time autostart and physical motion remain
+blocked.

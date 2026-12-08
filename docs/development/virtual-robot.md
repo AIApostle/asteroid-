@@ -58,10 +58,11 @@ services but does not auto-start them; this status check reports that honestly.
 A multi-service Supervisor and a versioned service-config format are
 implemented and have been exercised in QEMU against the host MuJoCo bridge.
 An optional root guardian prototype and QNX crash/shutdown smoke test are
-packaged; the test passed in the isolated QNX 8.0 x86_64 QEMU guest for
-Supervisor crash cleanup and graceful shutdown. This does not test a hung
-Supervisor or physical safety. The image still does not auto-start services;
-QNX boot integration and CLI start/stop controls remain pending. See the
+packaged and passed in the isolated QNX 8.0 x86_64 QEMU guest. It covers
+Supervisor crash cleanup, heartbeat-timeout cleanup for a stopped Supervisor,
+and graceful shutdown. This validates process-group behavior, not physical
+safety. The image still does not auto-start services; QNX boot integration and
+CLI start/stop controls remain pending. See the
 [Supervisor configuration interface](../interfaces/supervisor-platform-config-v1.md).
 
 QEMU serial-console output is available with:

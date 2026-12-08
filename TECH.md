@@ -424,14 +424,17 @@ configuration. It starts services in dependency order, detects startup and
 health failures, reports aggregate status, and shuts services down in reverse
 order. Its initial restart policy is `never`.
 
-This process is not sufficient fault containment for a physical robot: if it
-crashes, children may survive and no independent recovery is currently
-implemented. Do not enable boot-time autostart or use this topology with
-physical actuators until an out-of-process guardian, Supervisor-crash
-reconciliation, and independent actuator inhibit/watchdog behavior have been
-decided and validated on QNX. The guardian must own recovery without competing
-with the Asteroid Supervisor for child ownership. See ADR 0007 and
-`docs/interfaces/supervisor-platform-config-v1.md`.
+This process alone is not sufficient fault containment for a physical robot.
+An optional out-of-process guardian now watches its heartbeat and, on timeout
+or process exit, attempts bounded cleanup of the Supervisor's process group.
+This prototype has passed crash/hang cleanup checks in the isolated QNX 8.0
+x86_64 QEMU guest; it does not contain processes that escape the group, survive
+guardian failure, or ensure a physical actuator safe state. Do not enable
+boot-time autostart or use this topology with physical actuators until
+Supervisor-crash reconciliation and an independent actuator inhibit/watchdog
+are implemented and validated on hardware. The guardian must own recovery
+without competing with the Asteroid Supervisor for child ownership. See ADR
+0007 and `docs/interfaces/supervisor-platform-config-v1.md`.
 
 Do not build a sophisticated distributed orchestrator for the first milestone. A local QNX process supervisor is sufficient.
 

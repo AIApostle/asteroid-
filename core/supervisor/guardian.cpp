@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <poll.h>
 #include <spawn.h>
 #include <string>
 #include <sys/wait.h>
@@ -21,6 +22,9 @@ namespace {
 constexpr auto kPollInterval = std::chrono::milliseconds(100);
 constexpr auto kGracefulShutdownTimeout = std::chrono::seconds(5);
 constexpr auto kForcedShutdownTimeout = std::chrono::seconds(2);
+constexpr auto kHeartbeatTimeout = std::chrono::seconds(3);
+constexpr const char* kHeartbeatEnvironmentPrefix =
+    "ASTEROID_GUARDIAN_HEARTBEAT_FD=";
 volatile std::sig_atomic_t stop_requested = 0;
 
 void request_stop(int) {
@@ -109,6 +113,34 @@ bool move_above_standard_streams(int& fd) {
     return true;
 }
 
+bool set_nonblocking(int fd) {
+    const int flags = fcntl(fd, F_GETFL);
+    return flags != -1 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
+}
+
+bool read_heartbeats(int fd, bool& writer_closed) {
+    char buffer[128];
+    bool received = false;
+    while (true) {
+        const ssize_t count = read(fd, buffer, sizeof(buffer));
+        if (count > 0) {
+            received = true;
+            continue;
+        }
+        if (count == 0) {
+            writer_closed = true;
+            return received;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return received;
+        asteroid::log(asteroid::LogLevel::error, "guardian",
+                      std::string("could not read Supervisor heartbeat: ") +
+                          std::strerror(errno));
+        writer_closed = true;
+        return received;
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -161,6 +193,21 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
+    int heartbeat_pipe[2]{-1, -1};
+    if (pipe(heartbeat_pipe) == -1 ||
+        !move_above_standard_streams(heartbeat_pipe[0]) ||
+        !move_above_standard_streams(heartbeat_pipe[1]) ||
+        !set_nonblocking(heartbeat_pipe[0])) {
+        close_fd(input_pipe[0]);
+        close_fd(input_pipe[1]);
+        close_fd(heartbeat_pipe[0]);
+        close_fd(heartbeat_pipe[1]);
+        posix_spawnattr_destroy(&attributes);
+        asteroid::log(asteroid::LogLevel::error, "guardian",
+                      "could not create Supervisor heartbeat pipe");
+        return EXIT_FAILURE;
+    }
+
     posix_spawn_file_actions_t file_actions{};
     const int file_actions_result = posix_spawn_file_actions_init(&file_actions);
     const bool file_actions_configured =
@@ -168,14 +215,17 @@ int main(int argc, char** argv) {
         posix_spawn_file_actions_adddup2(&file_actions, input_pipe[0],
                                          STDIN_FILENO) == 0 &&
         posix_spawn_file_actions_addclose(&file_actions, input_pipe[0]) == 0 &&
-        posix_spawn_file_actions_addclose(&file_actions, input_pipe[1]) == 0;
+        posix_spawn_file_actions_addclose(&file_actions, input_pipe[1]) == 0 &&
+        posix_spawn_file_actions_addclose(&file_actions, heartbeat_pipe[0]) == 0;
     if (!file_actions_configured) {
         if (file_actions_result == 0) posix_spawn_file_actions_destroy(&file_actions);
         close_fd(input_pipe[0]);
         close_fd(input_pipe[1]);
+        close_fd(heartbeat_pipe[0]);
+        close_fd(heartbeat_pipe[1]);
         posix_spawnattr_destroy(&attributes);
         asteroid::log(asteroid::LogLevel::error, "guardian",
-                      "could not configure Supervisor command pipe");
+                      "could not configure Supervisor command and heartbeat pipes");
         return EXIT_FAILURE;
     }
 
@@ -184,15 +234,30 @@ int main(int argc, char** argv) {
     for (int index = 1; index < argc; ++index) supervisor_argv.push_back(argv[index]);
     supervisor_argv.push_back(nullptr);
 
+    std::vector<char*> supervisor_environment;
+    for (char** item = environ; item != nullptr && *item != nullptr; ++item) {
+        if (std::strncmp(*item, kHeartbeatEnvironmentPrefix,
+                         std::strlen(kHeartbeatEnvironmentPrefix)) != 0) {
+            supervisor_environment.push_back(*item);
+        }
+    }
+    std::string heartbeat_environment =
+        std::string(kHeartbeatEnvironmentPrefix) +
+        std::to_string(heartbeat_pipe[1]);
+    supervisor_environment.push_back(heartbeat_environment.data());
+    supervisor_environment.push_back(nullptr);
+
     pid_t supervisor_pid = -1;
     const int spawn_result =
         posix_spawn(&supervisor_pid, argv[1], &file_actions, &attributes,
-                    supervisor_argv.data(), environ);
+                    supervisor_argv.data(), supervisor_environment.data());
     posix_spawn_file_actions_destroy(&file_actions);
     posix_spawnattr_destroy(&attributes);
     close_fd(input_pipe[0]);
+    close_fd(heartbeat_pipe[1]);
     if (spawn_result != 0) {
         close_fd(input_pipe[1]);
+        close_fd(heartbeat_pipe[0]);
         asteroid::log(asteroid::LogLevel::error, "guardian",
                       std::string("could not start Supervisor: ") +
                           std::strerror(spawn_result));
@@ -202,10 +267,14 @@ int main(int argc, char** argv) {
 
     const pid_t managed_process_group = supervisor_pid;
     std::cout << "Guardian watching supervisor pid=" << supervisor_pid
-              << " process_group=" << managed_process_group << std::endl;
+              << " process_group=" << managed_process_group
+              << " heartbeat_timeout_seconds=" << kHeartbeatTimeout.count()
+              << std::endl;
 
     int status = 0;
     bool child_reaped = false;
+    bool heartbeat_writer_closed = false;
+    auto last_heartbeat = std::chrono::steady_clock::now();
     if (stop_requested) {
         if (kill(supervisor_pid, SIGTERM) == -1 && errno != ESRCH) {
             asteroid::log(asteroid::LogLevel::error, "guardian",
@@ -224,6 +293,7 @@ int main(int argc, char** argv) {
                           std::string("could not wait for Supervisor: ") +
                               std::strerror(errno));
             close_fd(supervisor_input);
+            close_fd(heartbeat_pipe[0]);
             terminate_group(managed_process_group);
             return EXIT_FAILURE;
         }
@@ -247,12 +317,58 @@ int main(int argc, char** argv) {
                 asteroid::log(asteroid::LogLevel::error, "guardian",
                               "could not reap Supervisor after process-group cleanup");
             }
+            close_fd(heartbeat_pipe[0]);
             return EXIT_FAILURE;
         }
-        pause_for_poll();
+
+        struct pollfd heartbeat{heartbeat_pipe[0], POLLIN, 0};
+        const int poll_result =
+            poll(&heartbeat, 1, static_cast<int>(kPollInterval.count()));
+        if (poll_result == -1) {
+            if (errno == EINTR) continue;
+            asteroid::log(asteroid::LogLevel::error, "guardian",
+                          std::string("could not wait for Supervisor heartbeat: ") +
+                              std::strerror(errno));
+            terminate_group(managed_process_group);
+            close_fd(supervisor_input);
+            close_fd(heartbeat_pipe[0]);
+            if (!wait_for_child(supervisor_pid, status,
+                                kForcedShutdownTimeout)) {
+                asteroid::log(asteroid::LogLevel::error, "guardian",
+                              "could not reap Supervisor after watchdog cleanup");
+            }
+            return EXIT_FAILURE;
+        }
+        if (poll_result > 0) {
+            if ((heartbeat.revents & POLLIN) != 0 &&
+                read_heartbeats(heartbeat_pipe[0], heartbeat_writer_closed)) {
+                last_heartbeat = std::chrono::steady_clock::now();
+            }
+            if ((heartbeat.revents & (POLLERR | POLLNVAL | POLLHUP)) != 0) {
+                heartbeat_writer_closed = true;
+            }
+        }
+        if (heartbeat_writer_closed ||
+            std::chrono::steady_clock::now() - last_heartbeat >=
+                kHeartbeatTimeout) {
+            asteroid::log(asteroid::LogLevel::error, "guardian",
+                          heartbeat_writer_closed
+                              ? "Supervisor heartbeat channel closed; containing process group"
+                              : "Supervisor heartbeat timed out; containing process group");
+            terminate_group(managed_process_group);
+            close_fd(supervisor_input);
+            close_fd(heartbeat_pipe[0]);
+            if (!wait_for_child(supervisor_pid, status,
+                                kForcedShutdownTimeout)) {
+                asteroid::log(asteroid::LogLevel::error, "guardian",
+                              "could not reap Supervisor after watchdog cleanup");
+            }
+            return EXIT_FAILURE;
+        }
     }
 
     close_fd(supervisor_input);
+    close_fd(heartbeat_pipe[0]);
     const bool group_was_empty = !process_group_exists(managed_process_group);
     const bool contained = terminate_group(managed_process_group);
     if (!contained) return EXIT_FAILURE;
