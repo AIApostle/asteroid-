@@ -21,7 +21,7 @@ function calls. The adapter returns a validated proposal promptly; it does not
 execute robot motion during the Live session. The host broker then dispatches
 the selected built-in action as an asynchronous QNX goal and polls its status.
 Never expose raw actuator functions to the model. Every motion request remains
-subject to Asteroid Safety. Decision 0009 governs retirement of the legacy
+subject to Asteroid Safety. Decision 0009 governs the action catalog and the retirement of the legacy
 installable-skill system.
 
 Collect the Google API key in the host setup window and store it only in the
@@ -34,7 +34,7 @@ unavailable.
 - The selected model uses the dedicated Live API and official Gen AI SDK.
 - The current adapter opens one Live session per inference and returns one
   validated decision. The broker's multi-step loop does not yet retain one
-  persistent model session across camera frames and skill results.
+  persistent model session across camera frames and action results.
 - Tests mock the SDK. A user-saved host credential is present, but the setup
   GUI connection test failed and its diagnostic was not available. Key
   validity, model access, quota, and network behavior are therefore unverified.

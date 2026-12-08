@@ -1,34 +1,30 @@
 # Decision 0006: Gemini Robotics ER 2 as the first public model trial
 
 **Status:** Superseded for provider transport and credential handling by
-[Decision 0008](0008-gemini-er2-streaming-host-adapter.md)
+[Decision 0008](0008-gemini-er2-streaming-host-adapter.md); its former skill
+proposal contract is superseded by [Decision 0009](0009-humanoid-platform-actions.md)
 **Date:** 2026-12-08
 
 ## Context
 
-Asteroid needs a concrete provider for its replaceable VLA/model integration.
-The current Asteroid VLA contract accepts images, robot profile/capabilities,
-and installed skills, then expects a structured high-level skill goal. It does
-not accept low-level action chunks.
+Asteroid needed a concrete provider for its replaceable model integration. The
+former contract accepted installed skills and returned skill goals; Decision
+0009 replaced that product contract with the profile-matched built-in action
+API.
 
 Google distinguishes Gemini Robotics ER 2, an embodied-reasoning model, from
 Gemini Robotics 2.5, a VLA that produces motor control. ER 2 is in public
 preview through Google AI Studio and Gemini API. As of 2026-12-08, Google
 DeepMind lists Gemini Robotics 2.5 as early access via a waitlist; Asteroid
 has neither model access nor a 2.5 action adapter. ER 2 is the practical fit
-for Asteroid's current high-level skill-goal boundary; it is not the active
+for Asteroid's current high-level action-proposal boundary; it is not the active
 action-generating VLA policy.
 
 ## Decision
 
-Select `gemini-robotics-er-2-preview` as Asteroid's first provider prototype.
-Call it through the official Gemini API using a key supplied by the developer
-in `GEMINI_API_KEY`. Use a constrained `propose_skill_goal` function declaration
-whose skill ID and capability enums come from the request. Validate the
-function arguments with the Asteroid provider contract. Treat the result as an
-untrusted task proposal; only an installed compatible skill may translate it
-into Asteroid capability calls, and every motion request remains subject to
-the Safety Service.
+This historical decision selected an initial ER 2 provider prototype. The
+active streaming provider and credential path are specified by Decision 0008;
+its permitted output is governed by Decision 0009 and the built-in action API.
 
 This trial does not enable Gemini Robotics 2.5 motor outputs or a model-owned
 control loop. Those outputs are embodiment-specific and do not match Asteroid's

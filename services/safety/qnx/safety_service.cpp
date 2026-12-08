@@ -487,7 +487,7 @@ int main(int argc, char** argv) {
             response.payload_size = sizeof(healthy) - 1;
             std::memcpy(response.payload, healthy, sizeof(healthy) - 1);
         } else if (request.operation == static_cast<std::uint32_t>(Operation::shutdown)) {
-            if (!authorized_client(info, identity_policy, "skill.manage")) {
+            if (!authorized_client(info, identity_policy, "service.manage")) {
                 fail(response, Status::unauthorized, "caller credentials are not authorized to stop safety service");
             } else {
                 constexpr char stopping[] = "stopping";

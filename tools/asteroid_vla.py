@@ -379,6 +379,12 @@ def _validate_goal_value(schema: dict[str, Any], value: Any, path: str = "goal.a
 def validate_response(response: Any, request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(response, dict) or response.get("schema_version") != 1:
         raise VLAError("provider response must use schema_version 1")
+    allowed_fields = {
+        "schema_version", "decision", "confidence", "explanation",
+        "action_id", "arguments", "required_capabilities",
+    }
+    if set(response) - allowed_fields:
+        raise VLAError("provider response contains unsupported fields")
     decision = response.get("decision", "act")
     if decision not in ("act", "complete"):
         raise VLAError("provider decision must be act or complete")
@@ -390,15 +396,13 @@ def validate_response(response: Any, request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(explanation, str) or len(explanation) > 2048:
         raise VLAError("explanation must be text of at most 2048 characters")
     if decision == "complete":
-        if any(key in response for key in ("skill_id", "goal", "action_id", "arguments")):
+        if "action_id" in response or "arguments" in response:
             raise VLAError("a complete decision cannot include an action proposal")
         normalized = {"schema_version": 1, "decision": "complete",
                       "confidence": float(confidence), "explanation": explanation}
         if len(json.dumps(normalized, separators=(",", ":")).encode("utf-8")) > MAX_RESPONSE_BYTES:
             raise VLAError("provider response exceeds 1 MiB")
         return normalized
-    if "skill_id" in response or "goal" in response:
-        raise VLAError("provider response uses the retired skill-goal contract")
     action_id = response.get("action_id")
     actions = _action_map(request["robot"])
     if not isinstance(action_id, str) or action_id not in actions:

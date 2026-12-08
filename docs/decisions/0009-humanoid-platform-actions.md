@@ -1,6 +1,6 @@
 # Decision 0009: Built-in humanoid actions instead of installable skills
 
-**Status:** Accepted; migration in progress  
+**Status:** Accepted; legacy package subsystem removed
 **Date:** 2026-12-08
 
 ## Context
@@ -37,19 +37,19 @@ enabled on hardware.
   autonomous humanoid operation, or physical actuation until their controllers,
   adapters, and failure behavior are implemented and validated.
 - Remove the existing skill manager, package format, broker dispatch, examples,
-  and docs only after the replacement action interface and deployment path have
+  and docs after the replacement action interface and deployment path have
   focused tests. Preserve Supervisor, Hardware, Safety, profiles, and simulation.
 
 ## Migration status
 
-The host broker and VLA contract now use the built-in action catalog and
+The host broker and VLA contract use the built-in action catalog and
 `action_id`/`arguments`; Gemini Live declares only platform action tools. The
-QNX action CLI and H1 MuJoCo action services are implemented, and Supervisor
-configuration parsing is covered by host tests. The QNX action binaries have
-not yet been cross-built or exercised in the QEMU/MuJoCo runtime. Legacy
-Skill Manager binaries, manifests, examples, Playground, and docs remain
-temporarily; do not remove them until QNX build, staging, and runtime action
-round-trip tests pass.
+QNX action CLI and H1 MuJoCo action services are implemented. QNX action targets
+cross-built and the isolated H1 image built successfully. In QEMU, the catalog
+exposed the wave and gripper actions, the default fail-closed policy rejected
+wave while E-stop was active, and a bounded gripper action completed with a
+temporary simulation-only policy. The legacy Skill Manager, package manifests,
+Playground, CLI, protocol contract, and examples have now been removed.
 
 ## Consequences
 
@@ -59,7 +59,7 @@ round-trip tests pass.
 - A Gemini API key only authenticates calls to the cloud model; it does not
   supply robot drivers, perception, walking, balance, or safety certification.
 - Extensions/application distribution is deferred; platform boundaries must
-  not depend on third-party skill packages.
+  not depend on downloadable packages.
 
 ## References
 

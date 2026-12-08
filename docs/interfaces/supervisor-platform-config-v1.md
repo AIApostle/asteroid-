@@ -35,9 +35,7 @@ service action-gripper asteroid.action.gripper asteroid-action-gripper /data/ast
 ```
 
 The two `action-*` services are the built-in H1 MuJoCo action prototype
-described by [humanoid-action-api-v1.md](humanoid-action-api-v1.md). They
-replace installable skills in the target service topology. The repository still
-contains the legacy Skill Manager during the API migration.
+described by [humanoid-action-api-v1.md](humanoid-action-api-v1.md).
 
 Replace `<mujoco-host>` with the host address reachable from the QNX guest; it
 is a documentation placeholder, not a literal accepted argument. Service

@@ -19,9 +19,9 @@ int main() {
     std::vector<ManagedService> services;
     const std::string out_of_order =
         "schema_version 1\n"
-        "service skills asteroid.skill-manager asteroid-skill-manager "
-        "/data/asteroid/bin/asteroid_skill_manager hardware,safety never "
-        "--root /var/asteroid/skills\n"
+        "service action-wave asteroid.action.wave asteroid-action-wave "
+        "/data/asteroid/bin/asteroid_humanoid_wave_action hardware,safety never "
+        "asteroid-action-wave 0 /etc/asteroid/robot_profile.json\n"
         "service safety asteroid.safety asteroid-safety "
         "/data/asteroid/bin/asteroid_safety_service hardware never "
         "--policy /etc/asteroid/safety_policy.conf\n"
@@ -32,8 +32,8 @@ int main() {
     assert(services.size() == 3);
     assert(services[0].id == "hardware");
     assert(services[1].id == "safety");
-    assert(services[2].id == "skills");
-    assert(services[2].arguments.size() == 2);
+    assert(services[2].id == "action-wave");
+    assert(services[2].arguments.size() == 3);
 
     const std::string action_services =
         "schema_version 1\n"

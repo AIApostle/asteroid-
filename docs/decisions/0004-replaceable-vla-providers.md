@@ -15,12 +15,13 @@ must not become part of deterministic actuator control.
 
 Provide a host/companion-side `asteroid-vla` client with a versioned JSON HTTP
 provider contract and a configurable registry/active-provider selection.
-Providers can wrap different VLA weights, vendor APIs, or serving runtimes
-without changing Asteroid core services or compatible skills. VLA providers
-return a structured skill goal and capability requirements; they cannot return
-raw actuator or joint commands. Provider output is untrusted. A skill must
-interpret the goal through Asteroid capability APIs, and every motion request
-continues through the Safety Service.
+Providers can wrap different embodied-reasoning models, vendor APIs, or serving
+runtimes without changing Asteroid core services. Providers return a structured
+proposal for a profile-matched built-in action and bounded arguments; they
+cannot return raw actuator or joint commands. Provider output is untrusted.
+The broker validates the proposal, and every motion request continues through
+the Safety Service. Decision 0009 supersedes this ADR's former skill-goal
+contract.
 
 Use HTTPS for remote providers, permit HTTP only on loopback during development,
 keep credentials in environment variables rather than registry files, reject
@@ -33,8 +34,8 @@ part of QNX's hard real-time runtime.
   rather than changing the core runtime.
 - No VLA weights, vendor SDK, cloud account, GPU runtime, or inference service is
   bundled; deployments configure an endpoint they trust.
-- The current repo does not yet have image acquisition, a task/skill broker, or
-  integration from a provider's returned goal to a skill invocation.
+- The current repo has a host observation service and action broker, but target
+  QNX/QEMU action execution remains a separate validation gate.
 - Provider execution, registry changes, credential storage, privacy controls,
   availability, and model-specific validation need production policy and
   isolation. The initial client does not sandbox an external provider.

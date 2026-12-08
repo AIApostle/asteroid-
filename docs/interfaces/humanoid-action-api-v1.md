@@ -1,6 +1,6 @@
 # Built-in humanoid action API v1
 
-**Status:** H1 MuJoCo prototype; QNX build and runtime validation pending
+**Status:** H1 MuJoCo prototype; QNX cross-build and QEMU action checks passed
 
 This API exposes high-level actions compiled into Asteroid. Actions are not
 installable packages. The model receives only actions that match the selected
@@ -58,9 +58,7 @@ Physical use remains blocked until there is a vendor adapter, a validated
 controller for the proposed action, appropriate E-stop/enable feedback,
 independent hardware watchdog behavior, and hardware-specific Safety limits.
 
-## Migration boundary
-
-This API is the first action-path increment. The legacy Skill Manager and its
-packages remain in the repository until Gemini routing and deployment use this
-API and are validated. The model must not receive the legacy skill catalog as
-part of the target design.
+Actions are built into Asteroid, profile-aware, and guarded by deterministic
+Safety; they are not user-installed packages. QEMU confirmed the action catalog,
+default-policy E-stop rejection, and a bounded gripper action under a temporary
+simulation-only policy. Fault-path and physical hardware validation remain open.

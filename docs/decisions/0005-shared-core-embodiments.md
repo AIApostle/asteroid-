@@ -1,34 +1,31 @@
 # Decision 0005: One Asteroid core, embodiment-specific profiles and adapters
 
-**Status:** Accepted  
+**Status:** Superseded for product scope by
+[Decision 0009](0009-humanoid-platform-actions.md); retained as future
+architecture context
 **Date:** 2026-11-19
 
 ## Context
 
-Asteroid is intended to run on different robotic embodiments. The current
-vertical slice is a Unitree H1 humanoid in MuJoCo with QNX services running in
-QEMU. The product direction also includes mobile robots and automotive systems.
-The first implementation had H1 assumptions that made the boundary between a
-reference profile and a platform limit unclear.
+The earlier platform vision considered several robotic embodiments. The current
+product scope is humanoid-only; mobile and automotive deployments require
+separate product decisions and are not implied by this record.
 
 ## Decision
 
-Keep one Asteroid core runtime and service architecture. Each supported robot
-deployment supplies a versioned robot profile plus a hardware adapter. The
-profile declares the body/configuration, capabilities, frames, units, and
-per-robot limits. The adapter maps physical or simulated device interfaces into
-the platform capabilities. Skills declare capability and safety requirements;
-the runtime checks compatibility before installation or execution.
+Keep one Asteroid core runtime and service architecture for supported
+humanoids. Each supported robot deployment supplies a versioned profile plus a
+hardware adapter. The profile declares configuration, capabilities, frames,
+units, and per-robot limits. The adapter maps physical or simulated device
+interfaces into platform capabilities. Built-in actions declare profile,
+capability, and Safety requirements; the runtime exposes them only when those
+requirements are met.
 
-Product variants are supported profile/adapter bundles, not forks of the
-Asteroid core. H1 is the first supported development embodiment. Automotive is
-a later integration family that requires vehicle-specific capabilities,
-hardware adapters, and safety validation. Asteroid has no current vehicle
-profile, drive-by-wire adapter, or driverless-car stack.
+The then-proposed broader embodiment roadmap is not current product scope.
 
 ## Consequences
 
-- Developers have a defined porting path: profile, adapter, compatible skills,
+- Integrators have a defined porting path: profile, adapter, compatible built-in actions,
   and reviewed per-robot Safety configuration.
 - Profiles cannot emulate missing device support; a declared capability must
   have a working adapter implementation.
@@ -36,6 +33,5 @@ profile, drive-by-wire adapter, or driverless-car stack.
   and optional gripper capabilities. H1 is the only runtime-validated profile;
   a six-axis arm profile and Safety policy are supplied as a configuration
   example, but have not been exercised in MuJoCo or QNX.
-- Automotive control contracts and safety requirements remain separate future
-  engineering decisions. A VLA change does not replace the vehicle adapter or
-  its deterministic control and safety path.
+- Mobile and automotive control contracts are outside the current humanoid
+  product direction.

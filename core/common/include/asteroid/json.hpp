@@ -8,7 +8,7 @@
 namespace asteroid::json {
 
 // Validates one bounded JSON object, rejecting duplicate keys and actuator-level
-// fields before untrusted task data crosses a QNX skill boundary.
+// fields before untrusted task data crosses a QNX service boundary.
 bool validate_goal_arguments(std::string_view input, std::string& error);
 
 // Reads the versioned backend selector from a robot profile. The complete

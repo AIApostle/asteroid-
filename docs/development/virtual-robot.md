@@ -53,8 +53,9 @@ neighbor table; it does not hardcode a VM IP or depend on the SDK's optional
 `arp` utility. Before SSH, it compares the guest's scanned Ed25519 host key
 against the public key embedded in that isolated image, then stores a
 per-robot `known_hosts` entry and uses strict host key checking. `robot status`
-checks SSH and the Skill Manager catalog. The image currently contains the
-services but does not auto-start them; this status check reports that honestly.
+checks SSH and the built-in Action API catalog. The image currently contains
+the services but does not auto-start them; this status check reports that
+honestly.
 A multi-service Supervisor and a versioned service-config format are
 implemented and have been exercised in QEMU against the host MuJoCo bridge.
 An optional root guardian prototype and QNX crash/shutdown smoke test are
@@ -64,6 +65,12 @@ and graceful shutdown. This validates process-group behavior, not physical
 safety. The image still does not auto-start services; QNX boot integration and
 CLI start/stop controls remain pending. See the
 [Supervisor configuration interface](../interfaces/supervisor-platform-config-v1.md).
+
+The built-in action CLI and action services cross-build with the QNX SDP 8.0
+toolchain. The H1 QEMU runtime exposed wave and gripper in the action catalog,
+rejected wave under the default E-stop policy, and completed a bounded gripper
+action under a temporary simulation-only policy. The image does not auto-start
+services, and these checks do not validate physical hardware.
 
 QEMU serial-console output is available with:
 
@@ -91,6 +98,6 @@ delete or rewrite the installed QNX SDK or any image outside
 - This tooling targets the H1 simulation profile first. A physical humanoid
   needs a supported hardware adapter, robot-specific limits, emergency-stop
   integration, hardware-in-the-loop tests, and vendor/system safety review.
-- VLA inference remains a host/companion-side provider boundary. Provider
-  credentials are supplied through environment variables, never stored in the
-  provider registry or image.
+- VLA inference remains a host/companion-side provider boundary. Gemini
+  credentials are stored in the host OS credential manager, never in the
+  provider registry or QNX image.

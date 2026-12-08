@@ -112,7 +112,7 @@ bool execute_gripper(const std::atomic<bool>& stopping, double opening,
     asteroid::safety::qnx::ValidationResultPayload result{};
     std::memcpy(&result, response.payload, sizeof(result));
     if (result.rejection_code != 0) {
-        std::cerr << "gripper-set: Safety rejected request: " << result.detail << '\n';
+        std::cerr << "gripper-action: Safety rejected request: " << result.detail << '\n';
         return false;
     }
     const auto deadline = std::chrono::steady_clock::now() +
@@ -136,23 +136,16 @@ bool execute_gripper(const std::atomic<bool>& stopping, double opening,
 
 int main(int argc, char** argv) {
     char* end = nullptr;
-    const unsigned long manager_uid_value = argc >= 3 ? std::strtoul(argv[2], &end, 10) : 0;
-#if defined(ASTEROID_BUILTIN_ACTION_SERVICE)
-    constexpr int kExpectedArgc = 4;
-#else
-    constexpr int kExpectedArgc = 3;
-#endif
-    if (argc != kExpectedArgc || argv[1][0] == '\0' || end == argv[2] || *end != '\0' ||
+    const unsigned long manager_uid_value = argc == 4 ? std::strtoul(argv[2], &end, 10) : 0;
+    if (argc != 4 || argv[1][0] == '\0' || end == argv[2] || *end != '\0' ||
         manager_uid_value > static_cast<unsigned long>(std::numeric_limits<uid_t>::max())) {
-        std::cerr << "gripper-set: expected service name and trusted manager UID\n";
+        std::cerr << "gripper-action: expected service name, trusted manager UID, and profile\n";
         return EXIT_FAILURE;
     }
-#if defined(ASTEROID_BUILTIN_ACTION_SERVICE)
     if (!reference_profile_is_simulation(argv[3])) {
-        std::cerr << "gripper-set: built-in action is restricted to the H1 MuJoCo profile\n";
+        std::cerr << "gripper-action: built-in action is restricted to the H1 MuJoCo profile\n";
         return EXIT_FAILURE;
     }
-#endif
     const uid_t manager_uid = static_cast<uid_t>(manager_uid_value);
     name_attach_t* attachment = name_attach(nullptr, argv[1], 0);
     if (attachment == nullptr) return EXIT_FAILURE;
@@ -201,27 +194,19 @@ int main(int argc, char** argv) {
                 response.payload_size = sizeof(msg) - 1;
                 std::memcpy(response.payload, msg, sizeof(msg) - 1);
             }
-        } else if (request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::skill_execute_goal_json) ||
-                   request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::action_execute_json)) {
+        } else if (request.operation == static_cast<std::uint32_t>(
+                       asteroid::ipc::Operation::action_execute_json)) {
             struct _client_info client{};
             const bool authorized = ConnectClientInfo(info.scoid, &client, 0) == 0 &&
                 client.nd == ND_LOCAL_NODE && client.cred.euid == manager_uid;
             const std::string payload(request.payload, request.payload_size);
-            const bool action_api = request.operation == static_cast<std::uint32_t>(
-                asteroid::ipc::Operation::action_execute_json);
             const auto first = payload.find('|');
-            const auto second = first == std::string::npos ? first : payload.find('|', first + 1);
             double opening = 0;
             std::uint32_t duration = 0;
             const std::string goal_id = first == std::string::npos ? std::string{} :
                 payload.substr(0, first);
             const bool valid = first != std::string::npos && valid_goal_id(goal_id) &&
-                (action_api
-                    ? second == std::string::npos &&
-                      parse_arguments(payload.substr(first + 1), opening, duration)
-                    : second != std::string::npos &&
-                      payload.substr(first + 1, second - first - 1) == "set-opening" &&
-                      parse_arguments(payload.substr(second + 1), opening, duration)) &&
+                parse_arguments(payload.substr(first + 1), opening, duration) &&
                 std::memchr(request.payload, '\0', request.payload_size) == nullptr;
             if (!authorized) {
                 response.status = static_cast<std::uint32_t>(asteroid::ipc::Status::unauthorized);
@@ -241,8 +226,8 @@ int main(int argc, char** argv) {
                 response.payload_size = accepted.size();
                 std::memcpy(response.payload, accepted.data(), accepted.size());
             }
-        } else if (request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::skill_query_goal) ||
-                   request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::action_query)) {
+        } else if (request.operation == static_cast<std::uint32_t>(
+                       asteroid::ipc::Operation::action_query)) {
             struct _client_info client{};
             const std::string requested(request.payload, request.payload_size);
             if (ConnectClientInfo(info.scoid, &client, 0) != 0 ||

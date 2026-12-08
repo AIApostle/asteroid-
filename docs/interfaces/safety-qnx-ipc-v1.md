@@ -8,7 +8,7 @@
 | Operation | Value | Payload | Result |
 |---|---:|---|---|
 | Health | 3 | Empty | UTF-8 `healthy` |
-| Shutdown | 2 | Empty | UTF-8 `stopping`; requires `skill.manage` |
+| Shutdown | 2 | Empty | UTF-8 `stopping`; requires `service.manage` |
 | Validate motion | 13 | `MotionRequestPayload` | `ValidationResultPayload` |
 | Validate gripper command | 16 | `GripperRequestPayload` | `ValidationResultPayload` |
 
@@ -39,7 +39,7 @@ registers; deployment also runs `asteroid-profile validate` as a preflight.
 
 The service obtains caller credentials through QNX `ConnectClientInfo` and
 requires the `motion.request` grant in the shared identity policy. The request
-cannot assert its own permission. Shutdown requires `skill.manage`. The service
+cannot assert its own permission. Shutdown requires `service.manage`. The service
 itself must run as the `asteroid.safety` principal so the Hardware Service
 accepts it as the only trajectory-command caller. See
 [`identity-policy-v1.md`](identity-policy-v1.md).

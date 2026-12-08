@@ -135,20 +135,17 @@ def test_builtin_action_response_rejects_out_of_range_values() -> None:
         vla.validate_response(response, _action_request())
 
 
-def test_vla_rejects_legacy_skill_requests_and_responses() -> None:
+def test_vla_rejects_unknown_request_and_response_fields() -> None:
     request = _action_request()
     request["robot"].pop("available_actions")
-    request["robot"]["available_skills"] = ["asteroid.humanoid-wave"]
-
     with pytest.raises(vla.VLAError, match="available_actions"):
         vla.validate_request(request)
 
-    with pytest.raises(vla.VLAError, match="retired skill-goal"):
+    with pytest.raises(vla.VLAError, match="unsupported fields"):
         vla.validate_response(
             {
                 "schema_version": 1,
-                "skill_id": "asteroid.humanoid-wave",
-                "goal": {"action": "wave"},
+                "unsupported": "not part of the action contract",
                 "confidence": 0.9,
             },
             _action_request(),

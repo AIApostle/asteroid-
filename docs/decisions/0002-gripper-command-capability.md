@@ -5,8 +5,7 @@
 
 ## Context
 
-The hardware contract exposed gripper state but no gripper command. The planned
-Pick and Place slice needs to open and close a gripper through Asteroid APIs.
+The hardware contract exposed gripper state but no gripper command. The platform needs to open and close a gripper through Asteroid APIs.
 Changing the existing `gripper@1` meaning would make read-only consumers appear
 to support an actuator operation they never declared.
 
@@ -28,8 +27,8 @@ to support an actuator operation they never declared.
 ## Consequences
 
 Read-only gripper adapters remain valid because the base adapter returns
-`unsupported_capability` unless it implements the new command. Skills must
-declare `gripper.command@1` before requesting actuation. Existing gripper state
+`unsupported_capability` unless it implements the new command. Built-in actions
+must require `gripper.command@1` before requesting actuation. Existing gripper state
 wire layouts remain unchanged.
 
 Gripper state does not currently report measured velocity. The validator

@@ -8,7 +8,7 @@
       "model_role": "embodied_reasoner",
       "model_id": "gemini-robotics-er-2-streaming-preview",
       "model_version": "streaming-preview",
-      "description": "Gemini Robotics ER 2 Streaming task and skill-goal reasoning",
+      "description": "Gemini Robotics ER 2 Streaming humanoid action reasoning",
       "endpoint": "https://generativelanguage.googleapis.com"
     }
   ]

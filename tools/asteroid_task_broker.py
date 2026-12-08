@@ -450,7 +450,7 @@ def main() -> int:
                 if (isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or
                         not 0.0 <= confidence <= 1.0 or not isinstance(explanation, str) or
                         len(explanation) > 2048 or
-                        any(key in proposal for key in ("skill_id", "goal", "action_id", "arguments"))):
+                        "action_id" in proposal or "arguments" in proposal):
                     raise BrokerError("VLA task completion decision is malformed")
                 print(json.dumps({"schema_version": 1, "state": "completed",
                                   "actions": completed_actions, "decision": proposal}, indent=2))

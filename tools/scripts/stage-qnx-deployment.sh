@@ -29,12 +29,8 @@ if [ ! -x "$build_dir/asteroid_supervisor" ] ||
    [ ! -x "$build_dir/asteroid_actionctl" ] ||
    [ ! -x "$build_dir/asteroid_humanoid_wave_action" ] ||
    [ ! -x "$build_dir/asteroid_gripper_action" ] ||
-   [ ! -x "$build_dir/asteroid_skill_manager" ] ||
-   [ ! -f "$source_root/tools/scripts/qnx-guardian-smoke.sh" ] ||
-   [ ! -f "$build_dir/packages/asteroid.status/skill.manifest" ] ||
-   [ ! -f "$build_dir/packages/asteroid.humanoid-wave/skill.manifest" ] ||
-   [ ! -f "$build_dir/packages/asteroid.gripper-set/skill.manifest" ]; then
-    echo "build directory is missing QNX platform binaries or the legacy package artifacts" >&2
+   [ ! -f "$source_root/tools/scripts/qnx-guardian-smoke.sh" ]; then
+    echo "build directory is missing QNX platform binaries" >&2
     exit 1
 fi
 

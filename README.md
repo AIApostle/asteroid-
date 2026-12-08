@@ -1,22 +1,20 @@
 # Asteroid
 
-Asteroid is a robotics platform above QNX. The PRD defines the product and
-`TECH.md` defines the initial engineering stack and constraints.
-
-The humanoid MVP is moving from installable skills to platform-owned actions;
-see [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md). The
-current runtime still contains the legacy skill subsystem while its safe
-replacement is implemented and validated.
+Asteroid is a humanoid robotics operating platform above QNX. It bridges
+supported robot hardware and model providers through Asteroid-owned,
+profile-aware actions and deterministic Safety. It is not an agent framework,
+skills system, or action marketplace. See the [product requirements](PRD.md),
+[technical contract](TECH.md), and [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md).
 
 ## Current implementation
 
-The repository contains a QNX hello executable, a MuJoCo model/viewer and TCP
-bridge, a QNX hardware service exposing simulated capabilities and state, a
-QNX Safety Service that validates requests against configured limits and fresh
-feedback, a versioned native QNX IPC service, and a minimal process supervisor.
-The simulator adapter accepts joint trajectories only from the QNX hardware
-service after safety validation. Local QNX service names are
-bootstrap discovery, not a secured general registry.
+The repository contains a QNX Supervisor, Hardware and Safety services, a
+MuJoCo H1 simulator bridge, Gemini Robotics ER 2 Streaming host integration,
+and a first profile-restricted built-in action API. The action binaries
+cross-build for QNX. QEMU verified the action catalog, fail-closed E-stop
+rejection, and bounded gripper execution under a temporary simulation-only
+policy. The default H1 Safety policy remains fail-closed. No physical humanoid
+adapter, walking, balance, or production-ready autonomy is claimed.
 
 ## Build on Ubuntu
 
@@ -49,8 +47,8 @@ tar -C /tmp/asteroid-qnx-deployment \
 ```
 
 The staging script creates the QNX filesystem tree under
-`/tmp/asteroid-qnx-deployment`, including `/data/asteroid/bin`, the example
-skill package, and `/etc/asteroid` configuration. Transfer that tree to the
+`/tmp/asteroid-qnx-deployment`, including `/data/asteroid/bin`, the
+profile-matched action services, and `/etc/asteroid` configuration. Transfer that tree to the
 QNX guest and extract it at `/` as root. Launch credentialed services from
 `/data/asteroid/bin`; the configured non-root identities need searchable
 parent directories to execute their binaries.
@@ -200,8 +198,8 @@ Caller grants and process identities are documented in
 
 ## Built-in humanoid action API
 
-Decision 0009 replaces installable robot skills with platform-owned actions.
-The first QNX action services are restricted to the reference H1 MuJoCo profile:
+Decision 0009 defines the platform-owned action model. The first QNX action
+services are restricted to the reference H1 MuJoCo profile:
 wave and bounded gripper opening. They accept only high-level arguments and
 route every motion request through Safety. The sample Safety policy remains
 disabled, and the actions are not physical-hardware support.
@@ -215,80 +213,10 @@ asteroid robot actions <virtual-robot-id>
 ```
 
 See the [built-in action interface](docs/interfaces/humanoid-action-api-v1.md)
-for the service configuration and request bounds. Gemini routing and deployment
-are still transitioning from the legacy skill implementation.
+for service configuration, argument bounds, and the current QNX/QEMU validation
+results.
 
-## Native skill lifecycle
-
-> **Legacy migration path:** This package manager and its examples are not part
-> of Asteroid's target humanoid product model. They remain temporarily while
-> the built-in action API is validated and Gemini/deployment are migrated.
-
-The QNX native Skill Manager validates and installs directory packages,
-checks exact capability versions and dependencies, and manages each native
-skill as a separate process. Build output includes an example package at
-`build/qnx-x86_64-debug/packages/asteroid.status`. The QNX staging script
-installs the example packages and manager tools. Start the manager in one shell,
-then use `asteroid_skillctl` from a second shell:
-
-```sh
-cd /data/asteroid/bin
-./asteroid_supervisor --identity-policy /etc/asteroid/identities.conf \
-  asteroid.skill-manager asteroid-skill-manager ./asteroid_skill_manager \
-  --root /data/asteroid/skills \
-  --identity-policy /etc/asteroid/identities.conf
-./asteroid_skillctl install /data/asteroid/packages/asteroid.status
-./asteroid_skillctl list
-./asteroid_skillctl start asteroid.status
-./asteroid_skillctl status asteroid.status
-./asteroid_skillctl catalog
-./asteroid_skillctl stop asteroid.status
-./asteroid_skillctl remove asteroid.status
-```
-
-The `asteroid.gripper-set` package demonstrates a capability-based skill that
-can be installed on any active profile advertising `gripper@1` and
-`gripper.command@1`. It accepts a structured `set-opening` goal and sends the
-request through the Safety Service; it reads feedback and reports completion
-only after the requested opening settles. For example, with the skill running
-and a simulation-only policy that permits motion:
-
-```sh
-./asteroid_skillctl install /data/asteroid/packages/asteroid.gripper-set
-./asteroid_skillctl start asteroid.gripper-set
-./asteroid_skillctl goal-json asteroid.gripper-set grip-1 set-opening \
-  '{"opening_meters":0.05,"duration_ms":2000}'
-./asteroid_skillctl goal-status asteroid.gripper-set grip-1
-```
-
-The default policy intentionally rejects movement while disabled or in
-emergency-stop state. The skill is QNX-build and deployment-staging verified;
-it has not yet been exercised in the QNX/MuJoCo runtime.
-
-Goal-capable skills can be started as services and invoked separately. The H1
-wave skill declares `goal_api_version=2` and accepts a bounded repetition count:
-
-```sh
-./asteroid_skillctl start asteroid.humanoid-wave
-./asteroid_skillctl goal-json asteroid.humanoid-wave demo-wave-001 wave '{"repetitions":2}'
-./asteroid_skillctl goal-status asteroid.humanoid-wave demo-wave-001
-```
-
-The task broker can route validated provider goals through the Skill Manager.
-Gemini inference still requires a configured API key and observations. Motion
-passes through the Safety Service; the shipped H1 policy remains fail-closed
-until deliberately configured for a simulation run.
-
-The sample package requires `joint_state_feedback@1`, so `asteroid-hardware`
-must be connected when installing and starting it. Manifest grants are matched
-to a trusted identity, and the manager launches the skill under that UID/GID.
-The manager and Supervisor are privileged trusted components; the QEMU policy
-uses UID 0 for them. Production deployments must minimize their QNX abilities.
-CPU/memory limits and package signatures remain future work. See
-[`docs/interfaces/skill-manager-qnx-ipc-v1.md`](docs/interfaces/skill-manager-qnx-ipc-v1.md)
-for the package schema and current boundaries.
-
-## Replaceable VLA providers
+## Replaceable model providers
 
 Developers can switch the active action-reasoning provider without changing
 the QNX services or built-in action catalog. The provider API does not accept
@@ -421,26 +349,13 @@ joints and actuators exist when the bridge loads the model. Simulation gains
 do not configure a physical robot. Physical adapters require their own
 hardware-level validation; this command does not certify them.
 
-## Asteroid Playground
+## Platform image provisioning
 
-Playground is the host-side catalog and skill-download client. To publish a
-locally built package into a development catalog, then search and download it:
-
-```sh
-./tools/asteroid-playground --catalog playground/catalog.json \
-  publish build/qnx-x86_64-debug/packages/asteroid.status
-./tools/asteroid-playground --catalog playground/catalog.json list
-./tools/asteroid-playground --catalog playground/catalog.json \
-  download asteroid.status --output ./downloaded-skills
-```
-
-The same client reads HTTPS catalogs and downloads HTTPS packages. The
-downloaded directory uses the existing `skill.manifest` format and can be
-copied to the robot for `asteroid_skillctl install`. Catalog checksums and safe
-archive extraction are implemented; publisher signatures and a hosted catalog
-service are not. The QNX `asteroid.humanoid-wave` ability exercises a bounded
-arm motion, but target-pose convergence still needs controller work before its
-task can be considered complete.
+The host CLI can build an isolated QNX/QEMU image using an installed, licensed
+QNX SDP. QEMU is a development/test target, not a dependency installed on the
+physical robot. A consumer installer and QNX redistribution workflow are not
+implemented; supported robot vendors must supply the licensed OS image and
+hardware-specific BSP. See the [virtual robot workflow](docs/development/virtual-robot.md).
 
 Run the host-side contract check with:
 
@@ -539,11 +454,9 @@ tools/scripts/stage-qnx-deployment.sh build/qnx-x86_64-debug \
   simulation/asteroidbot/safety_policy.arm6dof.conf
 ```
 
-The H1 wave skill declares its
-required shoulder and elbow joints, so the Skill Manager excludes it from the
-arm's goal catalog even though both profiles expose the same generic
-manipulator capabilities. The arm model/profile is supplied and statically
-validated; it has not yet been exercised through MuJoCo runtime or QNX.
+The arm model/profile is retained as a development fixture only. Asteroid's
+current product scope and action catalog target humanoids; the arm profile is
+not a supported runtime configuration.
 
 Run the host protocol and MuJoCo adapter integration checks with:
 

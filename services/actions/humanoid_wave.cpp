@@ -318,23 +318,16 @@ bool parse_wave_arguments(const std::string& json, std::uint32_t& repetitions) {
 
 int main(int argc, char** argv) {
     char* end = nullptr;
-    const unsigned long manager_uid_value = argc >= 3 ? std::strtoul(argv[2], &end, 10) : 0;
-#if defined(ASTEROID_BUILTIN_ACTION_SERVICE)
-    constexpr int kExpectedArgc = 4;
-#else
-    constexpr int kExpectedArgc = 3;
-#endif
-    if (argc != kExpectedArgc || argv[1][0] == '\0' || end == argv[2] || *end != '\0' ||
+    const unsigned long manager_uid_value = argc == 4 ? std::strtoul(argv[2], &end, 10) : 0;
+    if (argc != 4 || argv[1][0] == '\0' || end == argv[2] || *end != '\0' ||
         manager_uid_value > static_cast<unsigned long>(std::numeric_limits<uid_t>::max())) {
-        std::cerr << "humanoid-wave: expected service name and trusted manager UID\n";
+        std::cerr << "humanoid-wave: expected service name, trusted manager UID, and profile\n";
         return EXIT_FAILURE;
     }
-#if defined(ASTEROID_BUILTIN_ACTION_SERVICE)
     if (!reference_profile_is_simulation(argv[3])) {
         std::cerr << "humanoid-wave: built-in action is restricted to the H1 MuJoCo profile\n";
         return EXIT_FAILURE;
     }
-#endif
     const uid_t manager_uid = static_cast<uid_t>(manager_uid_value);
     name_attach_t* attachment = name_attach(nullptr, argv[1], 0);
     if (attachment == nullptr) {
@@ -388,29 +381,17 @@ int main(int argc, char** argv) {
                 stopping.store(true);
                 running = false;
             }
-        } else if (request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::skill_execute_goal) ||
-                   request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::skill_execute_goal_json) ||
-                   request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::action_execute_json)) {
+        } else if (request.operation == static_cast<std::uint32_t>(
+                       asteroid::ipc::Operation::action_execute_json)) {
             struct _client_info client{};
             const std::string payload(request.payload, request.payload_size);
-            const bool action_api = request.operation == static_cast<std::uint32_t>(
-                asteroid::ipc::Operation::action_execute_json);
-            const bool json_goal = action_api || request.operation == static_cast<std::uint32_t>(
-                asteroid::ipc::Operation::skill_execute_goal_json);
             const auto first_separator = payload.find('|');
-            const auto second_separator = first_separator == std::string::npos ? first_separator :
-                payload.find('|', first_separator + 1);
             const std::string goal_id = first_separator == std::string::npos ? std::string{} :
                 payload.substr(0, first_separator);
             std::uint32_t repetitions = 1;
-            const bool valid_goal = action_api
-                ? valid_goal_id(goal_id) && second_separator == std::string::npos &&
-                  parse_wave_arguments(payload.substr(first_separator + 1), repetitions)
-                : json_goal
-                    ? valid_goal_id(goal_id) && second_separator != std::string::npos &&
-                      payload.substr(first_separator + 1, second_separator - first_separator - 1) == "wave" &&
-                      parse_wave_arguments(payload.substr(second_separator + 1), repetitions)
-                    : valid_goal_id(goal_id) && payload.substr(first_separator + 1) == "wave";
+            const bool valid_goal = valid_goal_id(goal_id) &&
+                first_separator != std::string::npos &&
+                parse_wave_arguments(payload.substr(first_separator + 1), repetitions);
             const bool authorized = ConnectClientInfo(info.scoid, &client, 0) == 0 &&
                                     client.nd == ND_LOCAL_NODE && client.cred.euid == manager_uid;
             if (!authorized) {
@@ -431,8 +412,8 @@ int main(int argc, char** argv) {
                 response.payload_size = static_cast<std::uint32_t>(accepted.size());
                 std::memcpy(response.payload, accepted.data(), accepted.size());
             }
-        } else if (request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::skill_query_goal) ||
-                   request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::action_query)) {
+        } else if (request.operation == static_cast<std::uint32_t>(
+                       asteroid::ipc::Operation::action_query)) {
             struct _client_info client{};
             const std::string requested(request.payload, request.payload_size);
             if (ConnectClientInfo(info.scoid, &client, 0) != 0 ||

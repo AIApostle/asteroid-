@@ -23,7 +23,7 @@ trap cleanup EXIT HUP INT TERM
 umask 077
 cat >"$config" <<'EOF'
 schema_version 1
-service ipc asteroid.skill-manager asteroid-ipc /data/asteroid/bin/asteroid_ipc_server - never
+service ipc asteroid.platform-manager asteroid-ipc /data/asteroid/bin/asteroid_ipc_server - never
 EOF
 
 start_guardian() {

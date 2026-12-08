@@ -1,14 +1,16 @@
 # Decision 0003: H1 humanoid reference and Asteroid Playground
 
-**Status:** Accepted  
+**Status:** Partially retained; Playground/package direction superseded by
+[Decision 0009](0009-humanoid-platform-actions.md)
 **Date:** 2026-11-19
 
 ## Context
 
-The active simulator was a six-joint arm. The product direction now calls for a
-humanoid as the primary reference embodiment and for users to discover and
-download installable robot abilities. The local QNX hardware/safety interfaces
-were sized for the arm and could not carry named whole-body commands.
+The active simulator was a six-joint arm. The then-current product direction
+called for a humanoid reference embodiment and installable robot abilities.
+Decision 0009 later retired installable abilities and Playground from the
+product scope. The local QNX hardware/Safety interfaces were sized for the arm
+and could not carry named whole-body commands.
 
 ## Decision
 
@@ -20,12 +22,9 @@ simulator path to carry the 19 H1 actuated joints. Increase the local QNX IPC
 envelope and set its protocol version to 2 because the binary payload layouts
 changed. Keep the existing process boundaries and host-side MuJoCo bridge.
 
-Call the skill discovery/download product experience **Asteroid Playground**.
-The first host-side CLI reads a local or HTTPS catalog, displays and searches
-versioned skills, verifies the archive SHA-256, safely unpacks it, and produces
-a package directory for the existing offline QNX Skill Manager. Catalog
-hosting, publisher identity, package signatures, and a downloadable robotic
-ability package remain follow-on work.
+The Playground decision and package-download workflow below are historical
+implementation context only. They are not current Asteroid product
+requirements; Decision 0009 defines the current built-in action model.
 
 The old arm model remains in the repository for reference, but it is not the
 active robot profile.

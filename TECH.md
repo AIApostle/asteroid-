@@ -1,6 +1,6 @@
 # Asteroid Technical Stack and Engineering Contract
 
-**Document:** `tech.md`  
+**Document:** `TECH.md`
 **Product:** Asteroid  
 **Status:** Initial engineering baseline  
 **Version:** 0.1  
@@ -13,43 +13,51 @@
 
 This document is the technical source of truth for implementing Asteroid.
 
-Asteroid is a foundational software platform for physical robotics. Its ambition is comparable, at the platform level, to Windows, macOS, Android, or iOS: a robot should have a coherent software environment in which system services run, hardware capabilities are exposed through standard interfaces, and installable applications extend what the robot can do.
+Asteroid is a humanoid robotics operating platform above the underlying
+operating system. It configures supported robot hardware, coordinates platform
+services, exposes a profile-matched catalog of built-in actions, and connects
+replaceable model providers without allowing model output to bypass Safety.
 
 The analogy is about the product and ecosystem model, not a claim that Asteroid is a new kernel.
 
 - **Asteroid** is the robotics platform and operating environment.
 - **QNX 8.0** is the initial underlying operating system.
 - **Robots** are the physical devices on which Asteroid runs.
-- **Robot skills** are installable applications for Asteroid.
+- **Built-in actions** are versioned, allowlisted capabilities shipped and
+  controlled by Asteroid.
 - **Hardware adapters** provide driver-like integration with robot hardware.
 - **Asteroid system services** provide shared platform capabilities.
-- **The Skill SDK and CLI** are developer tools.
-- **Asteroid Playground** is the skill discovery and download experience. It
-  supplies versioned packages to the independent on-device Skill Manager.
+- **The Asteroid CLI and setup experience** configure, validate, and deploy
+  supported platform images.
 
 The core principle is:
 
-> Build once. Install on compatible robots. Extend what robots can do.
+> Install Asteroid on supported humanoid hardware. Asteroid owns the
+> model-to-hardware path and exposes only validated platform actions.
 
-A skill is not guaranteed to work on every robot. Asteroid must determine compatibility from declared hardware capabilities, software interfaces, runtime requirements, and permissions.
+An action is available only when the robot profile, hardware adapter, service
+health, and Safety configuration satisfy its declared requirements.
 
 ## 2. Architectural rules
 
 These rules are mandatory unless a future architecture decision explicitly changes them.
 
 1. Asteroid is a platform layer above the underlying OS. Do not attempt to replace or reimplement the QNX kernel.
-2. The initial production target is QNX 8.0 on x86_64 for development and validation. AArch64 is a planned target.
+2. The initial development and validation target is QNX 8.0 on x86_64. The
+   supported physical target will be selected with the first humanoid hardware
+   partner; AArch64 is planned but unvalidated.
 3. Core platform services are written in modern C++.
 4. Python is used initially for host-side developer tools, simulation integration, test orchestration, and AI/model experimentation. Do not make the core runtime depend on Python.
 5. Core services must be independently executable processes, not one large monolithic executable.
 6. On QNX, use native QNX message passing for local service-to-service communication where appropriate.
 7. Keep real-time and safety-critical control paths deterministic. Do not put an LLM, VLA, cloud call, or other nondeterministic AI operation in a hard real-time control loop.
-8. Skills interact with platform capabilities through documented Asteroid interfaces. They must not directly depend on robot-specific vendor APIs when an Asteroid capability interface exists.
-9. Hardware-specific behavior belongs in hardware adapters, not in portable skills.
+8. Models propose only documented high-level platform actions; they never
+   issue raw actuator commands.
+9. Hardware-specific behavior belongs in validated profiles, hardware
+   adapters, and Asteroid-owned action services.
 10. The simulator is an external development/test system. It is not part of the Asteroid runtime and must not become a mandatory dependency for a deployed robot.
-11. Do not introduce ROS 2, Kubernetes, or microservices infrastructure into
-    the first runtime milestone. Playground is a separate host-side distribution
-    client; the QNX runtime must remain usable offline.
+11. Do not introduce ROS 2, Kubernetes, or distributed orchestration into
+    the first runtime milestone. The QNX runtime must remain usable offline.
 12. Treat VLA providers as replaceable external inference services. Model
     inference cannot run inside the deterministic motion or Safety path.
 13. Do not silently substitute Linux APIs for QNX APIs in code intended to run on QNX.
@@ -160,9 +168,13 @@ Do not pass raw pointers between processes. Do not assume that a pointer or proc
 
 Shared memory may be used later for large sensor frames or high-throughput data, but it must have an explicit ownership, synchronization, and lifetime contract. Do not introduce shared memory before a measured need exists.
 
-**Between the QNX guest and Ubuntu-hosted simulator:** use TCP/IP initially. Keep this transport behind an Asteroid interface so the simulator transport can evolve without changing skill logic or the core capability model.
+**Between the QNX guest and Ubuntu-hosted simulator:** use TCP/IP initially.
+Keep this transport behind an Asteroid interface so the simulator transport can
+evolve without changing action contracts or the core capability model.
 
-The first simulator protocol may use a simple versioned message format. Keep messages structured and validate all incoming data. Do not make simulator-specific messages the public skill API.
+The first simulator protocol may use a simple versioned message format. Keep
+messages structured and validate all incoming data. Do not make
+simulator-specific messages the public action API.
 
 ### 3.6 Simulation
 
@@ -182,12 +194,10 @@ runtime-validated robot. The simulator profile and HAL wire contract can
 describe other articulated embodiments with 1–20 controlled joints. Gripper
 state and command support is optional and capability-declared.
 
-The intended flow is:
+The intended simulation flow is:
 
 ```text
-Asteroid Skill
-      |
-Asteroid Skill Runtime
+Asteroid Action Service
       |
 Asteroid Platform API
       |
@@ -202,7 +212,9 @@ MuJoCo bridge (Ubuntu, Python)
 MuJoCo physics simulation
 ```
 
-The simulator bridge translates between the defined Asteroid simulator protocol and MuJoCo. It must not become the owner of Asteroid's hardware abstraction or skill lifecycle.
+The simulator bridge translates between the defined Asteroid simulator
+protocol and MuJoCo. It must not become the owner of Asteroid's hardware
+abstraction or action lifecycle.
 
 The portable MuJoCo TCP hardware adapter and its diagnostic probe are built
 for both the QNX guest and the Ubuntu host. The host probe helps developers
@@ -216,30 +228,17 @@ Do not make the first milestone depend on a physical robot. The same platform in
 
 Initial choices:
 
-- JSON for structured service messages and initial skill manifests.
+- JSON for structured service messages and action argument schemas.
 - UTF-8 for text.
 - Explicit schema/interface versions for externally consumed data.
 - YAML may be considered for human-authored configuration later, but do not introduce multiple formats without a clear need.
 - Avoid using ad hoc unversioned strings as service protocols.
 
-A skill package must contain a manifest that declares, at minimum:
-
-- Unique skill identifier.
-- Human-readable name and description.
-- Semantic version.
-- Manifest schema version.
-- Minimum compatible Asteroid runtime version.
-- Entrypoint and execution type.
-- Required capabilities.
-- Optional embodiment-specific required joint names when a skill depends on
-  particular joints beyond its capability contract.
-- Required permissions.
-- Dependencies.
-- Resource requirements where relevant.
-- Safety declarations and validation requirements.
-- Publisher identity and package integrity metadata.
-
-The manifest is the basis for compatibility checks and installation policy. The package format and signing policy must be formalized before distributing third-party skills.
+Each built-in action descriptor must specify its stable ID and version,
+supported robot profiles, required capabilities and services, closed argument
+schema and bounds, timeout/cancellation behavior, result shape, and Safety
+requirements. Descriptors are part of the signed Asteroid release; no package
+or model output may register new actions at runtime.
 
 ### 3.8 Testing and quality
 
@@ -264,7 +263,8 @@ Use a logging abstraction so services do not depend directly on a single logging
 - On Ubuntu host tools, write structured logs to standard output/error or files.
 - Include timestamp, service name, process ID, severity, event/message identifier, and useful context.
 - Never log secrets, credentials, or unrestricted sensitive sensor data.
-- Logs must help diagnose service startup, IPC failures, skill lifecycle, hardware errors, and safety rejections.
+- Logs must help diagnose service startup, IPC failures, action lifecycle,
+  hardware errors, model-provider failures, and Safety rejections.
 
 Do not add a heavy logging dependency to the QNX runtime without validating its portability and footprint.
 
@@ -283,33 +283,33 @@ Asteroid should be implemented as a collection of cooperating platform services 
 | Hardware Service | C++ | Exposes robot hardware through standardized capabilities |
 | Hardware Adapter | C++ | Maps a specific robot or simulator to Asteroid capability interfaces |
 | Safety Service | C++ | Validates and authorizes motion/action requests; enforces safety policy |
-| Motion Service | C++ | Converts validated high-level motion requests into lower-level motion operations |
-| Skill Manager | C++ | Installs, validates, starts, stops, and removes skill packages |
-| Skill Runtime | C++ initially | Hosts or supervises skill processes and mediates access to platform APIs |
+| Motion / Safety path | C++ | Validates and executes bounded platform motion requests |
+| Built-in Action Services | C++ | Expose profile-aware, versioned humanoid actions shipped with Asteroid |
 | Communication Service | C++ | Provides defined external communication interfaces where required |
 | Simulator Bridge | Python | Connects the Ubuntu MuJoCo simulation to the QNX target protocol |
-| VLA provider client | Python initially, host/companion side | Selects a compatible VLA endpoint and validates structured task goals |
+| Model provider client | Python initially, host/companion side | Selects a model endpoint and validates structured action proposals |
 
 These are logical service boundaries. They do not all need to be implemented in the first milestone. Start with the smallest useful set and preserve the boundaries as the platform grows.
 
 ### 4.6 Replaceable VLA providers
 
 `asteroid-vla` is a host/companion-computer integration client, not a QNX
-real-time service. Developers configure one or more provider endpoints and
-select the active provider using a versioned registry. A provider may front an
+real-time service. Operators configure an approved provider endpoint and select
+it using a versioned registry. A provider may front an
 onboard model, a separate accelerator, a local network server, or a remote
 inference service. Provider-specific SDKs and model weights stay outside Asteroid
-core; changing the selected endpoint must not require changing a skill or the
-QNX service topology.
+core; changing the selected endpoint must not change the QNX control or Safety
+topology.
 
 The version 1 JSON request carries an instruction, robot profile ID, declared
-capabilities, and observation references/state. The response identifies a skill
-and supplies a structured high-level goal, confidence, explanation, and any
-required capabilities. Asteroid rejects malformed output, unsupported API
-versions, capabilities absent from the robot profile, and actuator-level fields
-such as joint targets. A returned goal is only a proposal: a compatible skill
-must map it to Asteroid APIs, and all motion remains subject to Safety Service
-validation. Provider failure or timeout results in no motion request.
+capabilities, and observation references/state. The response identifies a
+catalogued `action_id` and supplies closed-schema arguments, confidence, and
+optional explanation. Asteroid rejects malformed output, unsupported API
+versions, actions absent from the active profile catalog, and actuator-level
+fields such as joint targets. A returned action is only a proposal: the broker
+validates it, the built-in action service independently checks it, and every
+motion request remains subject to Safety Service validation. Provider failure
+or timeout results in no motion request.
 
 Provider selection stores an endpoint and optional environment-variable name
 for credentials; secrets are not stored in the registry. Remote endpoints must
@@ -319,38 +319,32 @@ does not sandbox that external provider or implement a hosted model registry.
 Production deployments still need signed provider metadata, secrets management,
 policy-controlled provider changes, audit records, and per-robot configuration.
 
-The first external provider trial is Gemini Robotics ER 2 Preview as a
-high-level embodied-reasoning and skill-goal proposer. This is deliberately not
-described as a VLA: Google distinguishes ER 2's text planning output from the
-Gemini Robotics 2.5 VLA's motor-control output. As of 2026-11-20, ER 2 is
-listed in public preview through Google AI Studio and Gemini API, while Gemini
-Robotics 2.5 has been announced and is rolling out to robotics partners. Asteroid
-has no 2.5 access or adapter. Start with ER 2 because it matches the implemented
-high-level skill-goal API; do not claim direct VLA control. The provider
-interface remains replaceable so a compatible action-policy integration can be
-evaluated separately. See ADR 0006.
+The selected cloud provider is Gemini Robotics ER 2 Streaming Preview. It is an
+embodied-reasoning model, not a direct motor-control VLA. It may propose only
+the built-in actions Asteroid exposes for the selected profile; it does not add
+walking, balance, perception, or hardware support. Model and API availability
+must be verified against current provider documentation. See ADR 0006 and
+ADR 0008.
 
 ### Vision-to-hardware execution path
 
-Asteroid is the embodiment-independent layer between robot intelligence and
-robot hardware. A VLM/VLA may run on the robot computer, an onboard companion,
-or a remote service. A perception/observation source supplies timestamped
-camera and robot-state data. The provider returns only a structured proposal:
-an installed compatible skill plus one of that skill's declared goal actions
-and bounded task parameters. A task broker verifies the selected skill,
-profile capabilities, action declaration, and freshness/policy requirements
-before dispatch. The skill invokes Asteroid capability APIs; Safety validates
-each operation; Motion and the active hardware adapter map it to the selected
-embodiment. The adapter may target MuJoCo during development or physical buses
-and vendor APIs on a supported robot. VLM output never writes device registers
-or actuator values directly.
+Asteroid is the humanoid platform boundary between model providers and robot
+hardware. A model may run on the robot computer, an onboard companion, or a
+remote service. An observation source supplies timestamped camera and robot
+state data. The provider returns only a structured proposal selecting a
+catalogued Asteroid action and bounded arguments. The broker verifies action
+availability, profile capabilities, schema, and observation freshness before
+dispatch. A built-in action service invokes platform APIs; Safety validates
+each motion request; the active hardware adapter maps approved operations to
+the simulated or supported physical embodiment. Model output never writes
+device registers or actuator values directly.
 
 ```text
 Robot cameras and state
         ↓
 Observation service → replaceable VLM/VLA provider
-        ↓ structured skill goal
-Task broker → installed compatible skill
+        ↓ structured action proposal
+Task broker → built-in action service
         ↓ capability request
 Safety → Motion → profile-selected hardware adapter
                          ↙                  ↘
@@ -358,24 +352,23 @@ Safety → Motion → profile-selected hardware adapter
 ```
 
 This is the target architecture, not a claim that every block is implemented.
-The current code includes a Gemini ER 2 proposal client, a host MuJoCo
-Observation Service, bounded broker dispatch to an already-running QNX skill,
-a local H1 wave goal API, Safety-validated motion, and a MuJoCo adapter. The
-observation and dispatch paths have host implementation evidence, but the
-latest observation rendering and H1 v2 dispatch have not been revalidated
-together in QNX. Live Gemini inference has not run because no API key is
-configured. The configured ER 2 provider proposes skills; it does not generate
-motor action chunks. Physical camera capture, production action-policy
-adapters, and physical robot adapters remain future engineering work.
+The current implementation includes a Gemini ER 2 proposal client, a host
+MuJoCo Observation Service, host-side action brokerage, H1 MuJoCo action
+services, Safety-validated motion, and a MuJoCo adapter. Host contract tests and
+QNX cross-builds are distinct evidence; the action services still require a
+QEMU/MuJoCo round trip and fault-injection validation before the legacy
+package-based compatibility path is retired. Live Gemini inference,
+production action-policy adapters, physical camera capture, walking, balance,
+and physical humanoid adapters remain unverified or unimplemented.
 
 ### Robot profiles and hardware ports
 
-Asteroid has one shared QNX runtime and service architecture. A robot profile
-selects the embodiment's model/configuration and declares its supported
-capabilities; the hardware adapter implements those capabilities for a specific
-simulator or vendor device. Developers port Asteroid to hardware by supplying
-and validating that profile and adapter, then confirming compatible skills and
-per-robot Safety limits. A profile alone does not provide device support.
+Asteroid has one QNX runtime and service architecture for its supported
+humanoid configurations. A robot profile selects the model/configuration and
+declares capabilities; the hardware adapter implements those capabilities for
+a simulator or vendor device. A hardware integration is supported only after
+the profile, adapter, action mapping, and per-robot Safety limits are validated.
+A profile alone does not provide device support.
 
 For MuJoCo development, `asteroid-profile validate` checks that the profile
 and Safety policy agree on controlled joint ordering, gripper support, model
@@ -391,13 +384,9 @@ and actuators exist in the selected model. Physical adapters need equivalent
 adapter-specific checks and runtime evidence; the profile validator is not a
 hardware certification tool.
 
-The active profile is the Unitree H1 in MuJoCo/QEMU. The next first-class
-embodiment after this humanoid vertical slice is not yet a physical deployment.
-Automotive is a later profile/adapter family, not a separate Asteroid core or a
-current driverless-car product. It requires vehicle-specific interfaces for
-steering, braking, propulsion, localization, sensors, and its own safety
-validation. VLA provider replacement is independent of this hardware porting
-work and does not make a vehicle autonomous.
+The active profile is the Unitree H1 in MuJoCo/QEMU. Other humanoid hardware
+profiles and physical adapters require their own implementation and validation.
+Mobile robots and automotive systems are outside the current product scope.
 
 ### 4.2 Service design requirements
 
@@ -440,7 +429,8 @@ Do not build a sophisticated distributed orchestrator for the first milestone. A
 
 ### 4.4 Hardware abstraction
 
-Skills must request capabilities, not address motors, serial ports, or vendor APIs directly.
+Built-in actions must request capabilities, not address motors, serial ports,
+or vendor APIs directly.
 
 Initial capability examples:
 
@@ -455,13 +445,16 @@ A hardware adapter advertises the capabilities actually supported by its robot.
 
 Capability interfaces must specify units, coordinate frames, timing expectations, error behavior, and supported operations. For example, joint positions must declare their units and the joint ordering must be discoverable rather than assumed.
 
-A robot is compatible with a skill only when its advertised capabilities and versions satisfy the skill's declared requirements.
+An action is available only when the active profile and adapter satisfy the
+action's declared capability and version requirements.
 
 ### 4.5 Safety and control boundary
 
-Safety is a platform responsibility, not an optional feature implemented independently by each skill.
+Safety is a platform responsibility, not an optional feature implemented
+independently by an action or model provider.
 
-- Skills submit intent or bounded action requests through Asteroid APIs.
+- The model proposes a bounded action through the broker.
+- The built-in action service submits motion intent through Asteroid APIs.
 - The Safety Service validates permissions, limits, state, and applicable constraints.
 - The Motion Service executes approved operations through the hardware abstraction.
 - Hardware-specific adapters implement device-level operations.
@@ -471,60 +464,48 @@ AI may propose goals, plans, or structured task requests. Deterministic platform
 
 ---
 
-## 5. Skill application model
+## 5. Built-in action model
 
-A skill is an installable application that extends a robot's capabilities through Asteroid.
+Actions are capabilities implemented and shipped by Asteroid. They are not
+installable applications, third-party packages, scripts, prompts, or arbitrary
+executables.
 
-### 5.1 Skill package requirements
+### 5.1 Action descriptor
 
-A skill package must be independently identifiable, versioned, inspectable, installable, removable, and compatibility-checked.
+Each model-callable action must have a versioned descriptor containing:
 
-A skill must declare:
+1. A stable action ID and human-readable purpose.
+2. Supported humanoid profile IDs and required adapter capabilities.
+3. Required Asteroid services and IPC contract versions.
+4. A closed JSON argument schema with exact bounds and no extra fields.
+5. Maximum execution time, cancellation, and duplicate-goal behavior.
+6. Observation freshness requirements and expected result/status fields.
+7. Safety checks, fail-closed behavior, and explicit error outcomes.
+8. Focused host, QNX, and simulator tests.
 
-1. What it does.
-2. Which Asteroid APIs it uses.
-3. Which robot capabilities it requires.
-4. Which permissions it needs.
-5. Which runtime version it supports.
-6. Its dependencies and resource requirements.
-7. Its safety requirements.
-8. How it is configured and started.
+The action catalog is produced only from the platform build, active profile,
+adapter, and healthy registered action services. Model responses may select
+catalog entries but cannot add, replace, or configure them.
 
-### 5.2 Compatibility model
+### 5.2 Execution boundary
 
-Compatibility is capability-based, not based only on robot model names.
+The model provider produces an untrusted high-level proposal. The host/companion
+broker validates its shape, action ID, arguments, and observation age. QNX
+action services independently validate their inputs and submit motion only
+through Safety. Safety independently evaluates policy, fresh state, limits,
+authorization, and emergency-stop state. No model or action process directly
+writes actuator registers or bypasses the hardware abstraction.
 
-For example, a Pick and Place skill may require:
+### 5.3 Compatibility and lifecycle
 
-- A manipulator with a supported motion interface.
-- A compatible gripper.
-- Joint-state feedback.
-- Access to a supported vision capability.
-- A valid safety configuration.
+An action is advertised only when the selected profile, adapter, required
+capabilities, and service registrations match. The Supervisor owns service
+startup, health, and shutdown. An unavailable dependency, stale observation,
+timeout, malformed proposal, Safety rejection, or service failure must be
+visible and must not be represented as success.
 
-A mobile robot without a manipulator must not be offered that skill as installable. A robot with a different arm may support it if its adapter exposes the required compatible interfaces.
-
-### 5.3 Skill isolation and permissions
-
-Skills must not receive unrestricted access to the whole platform.
-
-The Skill Manager and Runtime should eventually enforce:
-
-- Declared permissions.
-- Access through platform APIs.
-- Process isolation.
-- Resource limits where supported.
-- Package integrity checks.
-- Version and dependency validation.
-- Controlled lifecycle operations.
-
-Do not claim a security boundary exists until it is implemented and tested on QNX.
-
-### 5.4 Initial execution model
-
-For the first milestones, implement skills as separately managed processes using a documented Asteroid skill interface. Begin with a native C++ skill so that the first end-to-end path does not depend on an unverified language runtime on QNX.
-
-A Python skill runtime may be evaluated later as a separate execution provider. It must not be assumed to be available on every robot or every QNX target.
+The current H1 wave and gripper actions are simulation-only prototypes. They
+are not balance, walking, grasp-planning, or general manipulation controllers.
 
 ---
 
@@ -556,14 +537,13 @@ asteroid/
 │   ├── hardware/
 │   ├── safety/
 │   ├── motion/
-│   ├── skill_manager/
-│   ├── skill_runtime/
+│   ├── actions/
 │   └── communication/
 ├── adapters/
 │   ├── simulation/
 │   └── hardware/
-├── skills/
-│   └── examples/
+├── actions/
+│   └── builtins/
 ├── simulation/
 │   ├── mujoco/
 │   └── bridge/
@@ -653,7 +633,7 @@ cd /data/asteroid/bin
 The QNX x86_64 build and staged hello executable have been run in the QEMU
 guest. Credentialed services must not be launched from `/data/home/root`:
 configured non-root identities cannot traverse that directory. The staged
-deployment keeps executable/package directories searchable and the identity
+deployment keeps executable and configuration directories searchable and the identity
 policy root-owned and non-writable by group or others.
 
 ---
@@ -727,7 +707,7 @@ Acceptance criteria:
 
 - A client can discover what the simulated robot supports.
 - Unsupported capabilities are reported clearly.
-- No skill needs to know the simulator's internal API.
+- No built-in action needs to know the simulator's internal API.
 
 ### Milestone 4 — Safety and motion request path
 
@@ -763,41 +743,40 @@ Acceptance criteria:
 - Invalid commands are rejected before reaching the simulator.
 - The simulation can be stopped and restarted without corrupting the Asteroid runtime.
 
-### Milestone 6 — Skill application lifecycle
+### Milestone 6 — Built-in humanoid action lifecycle
 
 Deliver:
 
-- Skill manifest schema.
-- Example native C++ skill.
-- Package validation.
-- Capability compatibility check.
-- Install/start/stop/uninstall lifecycle.
-- Permission declarations and enforcement for implemented APIs.
-- Runtime and package version checks.
+- Versioned action descriptor and catalog.
+- Native QNX action services for supported actions.
+- Profile, capability, argument, and Safety validation.
+- Supervisor-owned dependency ordering, health, and shutdown.
+- Goal IDs, asynchronous execution, cancellation, and terminal status.
 
 Acceptance criteria:
 
-- A compatible skill can be installed and started.
-- An incompatible skill is rejected with a clear reason.
-- A skill cannot call an undeclared or unauthorized platform capability.
-- Skill failure does not crash the platform Supervisor.
+- Only actions supported by the selected profile and healthy services appear
+  in the catalog.
+- Unknown actions, malformed arguments, out-of-bounds values, unauthorized
+  requests, and unsafe motion are rejected.
+- A QNX/QEMU integration test observes the goal through completion or explicit
+  failure, then verifies clean service shutdown.
 
-### Milestone 7 — First end-to-end robotic application
+### Milestone 7 — H1 QNX/QEMU vertical slice
 
-Deliver the first humanoid ability as an installable skill using declared
-Asteroid capability interfaces and Safety-approved motion. Playground provides
-package discovery/download; the on-device manager remains responsible for
-compatibility checks and lifecycle.
-
-The skill must use Asteroid platform interfaces. It must not call MuJoCo APIs directly.
+Deliver a repeatable H1 MuJoCo test that boots a project-isolated QNX image,
+starts Hardware, Safety, Supervisor, and built-in action services, connects the
+host model/observation broker, and exercises bounded actions.
 
 Acceptance criteria:
 
-- The skill discovers required capabilities.
-- It requests perception and motion through Asteroid interfaces.
-- Safety validation occurs before motion execution.
-- The simulated robot completes the defined task.
-- Failures and rejected requests are observable in logs.
+- The H1 profile and fail-closed Safety policy are validated before startup.
+- The broker proposes only catalogued actions and rejects stale observations.
+- Safety rejection, service loss, timeouts, and Supervisor shutdown produce
+  visible terminal results with no success-shaped fallback.
+- Test logs and exact image/source revisions are retained.
+- The test is described as simulator evidence, never physical safety
+  certification.
 
 ---
 
@@ -819,7 +798,8 @@ When making changes, Codex must:
 12. Record significant architectural choices in `docs/decisions/` as short Architecture Decision Records (ADRs).
 13. Avoid adding dependencies without explaining why they are needed and confirming they work with the target toolchain.
 14. Do not replace a real implementation with a mock and then report the feature as complete.
-15. Do not build future cloud or marketplace features before the local platform foundations require them.
+15. Do not build cloud-management features before the local platform
+    foundations require them.
 
 ### Definition of done
 
@@ -843,13 +823,14 @@ These may become relevant as Asteroid matures, but they are not assumed in the i
 
 - ROS 2 integration.
 - Cloud control plane and fleet management.
-- Public publisher portal and hosted catalog service.
-- Cryptographic package signing and key-management infrastructure.
+- Public third-party action marketplace.
+- Signed platform image and update pipeline until its trust/key lifecycle is
+  defined.
 - Multi-robot orchestration.
 - Distributed service discovery.
 - GPU inference runtime selection.
 - GPU inference runtime selection and managed model hosting.
-- Python skill execution on QNX.
+- Python control runtime on QNX.
 - AArch64 production deployment.
 - Physical robot vendor integrations.
 - OTA updates and rollback.
@@ -867,10 +848,11 @@ Codex must not silently make major product or architecture decisions in these ar
 2. Exact QNX process supervision and restart policy.
 3. Final IPC schema and interface-definition strategy.
 4. Simulator wire protocol beyond the initial development protocol.
-5. Skill package archive format and signing mechanism.
-6. Permission enforcement and resource isolation model.
+5. QNX service identity and least-privilege policy for host/companion action
+   clients.
+6. Permission enforcement and resource isolation for platform services.
 7. Whether and how ROS 2 interoperability should be provided.
-8. Physical reference robot and supported hardware adapters.
+8. Physical humanoid reference robot and supported hardware adapters.
 9. AI inference deployment model: onboard, companion computer, or remote.
 10. Production update, rollback, and fleet-management architecture.
 
@@ -882,10 +864,12 @@ For each decision, document the options, constraints, evidence, chosen approach,
 
 Asteroid must be built as a coherent robotics platform, not as a collection of unrelated demos.
 
-Prioritize stable interfaces, process isolation, hardware abstraction, safety boundaries, skill portability, reproducible builds, and testable behavior.
+Prioritize stable interfaces, process isolation, hardware abstraction, Safety
+boundaries, profile-aware built-in actions, reproducible builds, and testable
+behavior.
 
 The first release is a small but real vertical slice of the larger platform:
 
-**QNX → Asteroid services → hardware abstraction → safety-validated motion → installable skill → simulated robot.**
+**QNX → Asteroid services → humanoid hardware abstraction → Safety-validated built-in action → MuJoCo/QEMU evidence.**
 
 Every component should contribute to that platform architecture. Do not optimize for a quick visual demo at the expense of foundations that the product will need to grow.

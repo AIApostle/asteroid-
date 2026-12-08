@@ -97,7 +97,7 @@ Action arguments are validated against the installed platform catalog and
 low-level actuator fields are rejected.
 
 The current broker closed loop starts a new Live API session for each model
-decision. A persistent session spanning repeated camera frames, skill execution,
+decision. A persistent session spanning repeated camera frames, action execution,
 and results is not yet implemented. Physical cameras and their authenticated
 transport are also not implemented. The current development observation source
 is MuJoCo.
