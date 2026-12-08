@@ -1,2 +1,7 @@
 #!/bin/sh
-exec python3 "$(dirname "$0")/asteroid_vla.py" "$@"
+if ! command -v uv >/dev/null 2>&1; then
+    echo "asteroid-vla requires uv; install it and sync tools/asteroid-cli first." >&2
+    exit 127
+fi
+exec uv run --project "$(dirname "$0")/asteroid-cli" \
+    python "$(dirname "$0")/asteroid_vla.py" "$@"

@@ -4,6 +4,12 @@ PRODUCT REQUIREMENTS DOCUMENT
 
 A robotics operating environment and platform
 
+> **Direction update:** The original installable-skill and marketplace model
+> is superseded for the humanoid MVP by
+> [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md). The
+> repository still contains that legacy implementation while the built-in
+> humanoid action API is designed and validated; it has not yet been removed.
+
 ## 1. Executive Summary
 
 Asteroid is a robotics operating environment and development platform designed to simplify how robots are built, programmed, deployed, managed, and extended.

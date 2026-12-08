@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -99,7 +100,17 @@ def test_gemini_cloud_adapter_sends_key_and_returns_validated_goal(
     })
     monkeypatch.setattr(vla.urllib.request, "build_opener", lambda *_: opener)
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-a-real-credential")
-    provider = vla.load_registry(vla.DEFAULT_REGISTRY)["providers"][0]
+    provider = {
+        "id": "google.gemini-robotics-er-2-legacy",
+        "adapter": "google-gemini-er",
+        "model_role": "embodied_reasoner",
+        "model_id": "gemini-robotics-er-2-preview",
+        "endpoint": (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-robotics-er-2-preview:generateContent"
+        ),
+        "auth_env": "GEMINI_API_KEY",
+    }
 
     result = vla.call_provider(provider, _request(), timeout=7)
 
@@ -112,7 +123,157 @@ def test_gemini_cloud_adapter_reports_missing_key_without_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    provider = vla.load_registry(vla.DEFAULT_REGISTRY)["providers"][0]
+    provider = {
+        "id": "google.gemini-robotics-er-2-legacy",
+        "adapter": "google-gemini-er",
+        "model_role": "embodied_reasoner",
+        "model_id": "gemini-robotics-er-2-preview",
+        "endpoint": (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-robotics-er-2-preview:generateContent"
+        ),
+        "auth_env": "GEMINI_API_KEY",
+    }
 
     with pytest.raises(vla.VLAError, match="GEMINI_API_KEY"):
         vla.call_provider(provider, _request(), timeout=7)
+
+
+class FakeLiveSession:
+    def __init__(self, function_call: Any) -> None:
+        self.function_call = function_call
+        self.sent_content: Any = None
+        self.sent_tool_response: Any = None
+
+    async def __aenter__(self) -> FakeLiveSession:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def send_client_content(self, **kwargs: Any) -> None:
+        self.sent_content = kwargs
+
+    async def send_tool_response(self, **kwargs: Any) -> None:
+        self.sent_tool_response = kwargs
+
+    async def receive(self) -> Any:
+        yield SimpleNamespace(
+            tool_call=SimpleNamespace(function_calls=[self.function_call]),
+            server_content=None,
+        )
+
+
+class FakeLiveTypes:
+    class Part:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class Blob:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class Content:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class LiveConnectConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class HttpOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class FunctionResponse:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+
+def test_gemini_live_adapter_uses_blocking_skill_proposal_and_validates_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arguments = {
+        "skill_id": "asteroid.status",
+        "goal": {"action": "status"},
+        "required_capabilities": [],
+        "confidence": 0.9,
+        "explanation": "Status is available.",
+    }
+    session = FakeLiveSession(
+        SimpleNamespace(name="propose_skill_goal", args=arguments, id="call-1")
+    )
+    captured: dict[str, Any] = {}
+
+    class FakeLive:
+        def connect(self, *, model: str, config: Any) -> FakeLiveSession:
+            captured["model"] = model
+            captured["config"] = config
+            return session
+
+    class FakeAsyncClient:
+        live = FakeLive()
+
+        async def aclose(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            captured["client"] = kwargs
+            self.aio = FakeAsyncClient()
+
+    class FakeAPIError(Exception):
+        pass
+
+    fake_genai = SimpleNamespace(
+        Client=FakeClient,
+        errors=SimpleNamespace(APIError=FakeAPIError),
+    )
+    monkeypatch.setattr(
+        vla, "_load_google_genai", lambda: (fake_genai, FakeLiveTypes)
+    )
+    monkeypatch.setattr(vla, "get_api_key", lambda provider_id: "mock-key")
+    provider = vla.load_registry(vla.DEFAULT_REGISTRY)["providers"][0]
+
+    result = vla.call_provider(provider, _request(), timeout=7)
+
+    assert result["skill_id"] == "asteroid.status"
+    assert captured["model"] == "gemini-robotics-er-2-streaming-preview"
+    assert captured["client"]["api_key"] == "mock-key"
+    declarations = captured["config"].kwargs["tools"][0]["function_declarations"]
+    assert [item["name"] for item in declarations] == [
+        "propose_skill_goal",
+        "complete_task",
+    ]
+    assert all(item["behavior"] == "BLOCKING" for item in declarations)
+    response = session.sent_tool_response["function_responses"][0].kwargs
+    assert response["response"]["motion_executed"] is False
+
+
+def test_gemini_live_adapter_requires_keyring_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(vla, "get_api_key", lambda _provider_id: None)
+    provider = vla.load_registry(vla.DEFAULT_REGISTRY)["providers"][0]
+
+    with pytest.raises(vla.VLAError, match="asteroid ai configure"):
+        vla.call_provider(provider, _request(), timeout=7)
+
+
+def test_gemini_live_config_is_accepted_by_google_genai_sdk() -> None:
+    from google.genai import types
+
+    declarations = vla._gemini_live_declarations(_request())
+    config = vla._gemini_live_config(types, declarations)
+
+    assert config.response_modalities == ["TEXT"]
+    assert config.tools[0].function_declarations[0].behavior == "BLOCKING"
+    assert config.system_instruction.parts[0].text
+
+
+def test_provider_registry_selects_the_streaming_preview_model() -> None:
+    provider = vla.load_registry(vla.DEFAULT_REGISTRY)["providers"][0]
+
+    assert provider["adapter"] == "google-gemini-er-live"
+    assert provider["model_id"] == "gemini-robotics-er-2-streaming-preview"
+    assert provider["model_role"] == "embodied_reasoner"

@@ -3,6 +3,11 @@
 Asteroid is a robotics platform above QNX. The PRD defines the product and
 `TECH.md` defines the initial engineering stack and constraints.
 
+The humanoid MVP is moving from installable skills to platform-owned actions;
+see [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md). The
+current runtime still contains the legacy skill subsystem while its safe
+replacement is implemented and validated.
+
 ## Current implementation
 
 The repository contains a QNX hello executable, a MuJoCo model/viewer and TCP
@@ -264,13 +269,34 @@ for the package schema and current boundaries.
 Developers can switch the active skill-goal reasoning provider without changing
 the QNX services or compatible skills. The provider API does not yet accept
 direct VLA action chunks. The configured cloud prototype is Google's
-`gemini-robotics-er-2-preview`, which proposes a high-level skill goal from the
-instruction, robot profile, installed skills, and optional image observations.
+`gemini-robotics-er-2-streaming-preview`, which proposes a high-level skill
+goal from the instruction, robot profile, installed skills, and optional image
+observations.
 It is an embodied-reasoning model, not Gemini's direct-action VLA. Its output
 does not directly move the robot or start a skill; installed skills use
-Asteroid capabilities, and Safety validates motion. Set `GEMINI_API_KEY` in the
-environment to make live Gemini API calls. Secrets do not go into the provider
-registry.
+Asteroid capabilities, and Safety validates motion. Asteroid uses Google's
+`google-genai` SDK and the Live API; the host-side setup window stores the API
+key in the operating-system credential manager, not in provider configuration,
+project files, or the QNX image.
+
+```sh
+uv sync --project tools/asteroid-cli
+./tools/asteroid-setup
+uv run --project tools/asteroid-cli asteroid ai status
+./tools/asteroid-vla list
+./tools/asteroid-vla infer ./task-request.json
+```
+
+The setup window masks the key, can test it against the Gemini Live WebSocket
+endpoint, and saves it to the OS credential manager. It does not save to a
+project file. If the key is already saved, the test button can use it without
+re-entering it. Failed tests show a copyable, key-redacted diagnostic. The Live
+API adapter opens a stateful session for each provider inference, sends one
+supplied image with the task context, and returns one validated skill-goal
+proposal. The broker still validates proposals before dispatch; its current
+closed loop opens a new model session for each decision, so a persistent
+observe/act/result session remains future work. Live model inference has not
+been verified.
 
 Google identifies Gemini Robotics 2.5 as the direct-action VLA for robots,
 including humanoids. As of 2026-12-08, Google DeepMind lists it as early access
@@ -282,19 +308,11 @@ goals; the installed skill and Safety Service retain control. See the official
 [Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/),
 and [Gemini Robotics ER 2 page](https://deepmind.google/models/gemini-robotics/embodied-reasoning/).
 
-```sh
-./tools/asteroid-vla list
-# Enter the key without echoing it; the process uses GEMINI_API_KEY only in memory.
-read -s -p "Gemini API key: " GEMINI_API_KEY; export GEMINI_API_KEY; echo
-./tools/asteroid-vla infer ./task-request.json
-unset GEMINI_API_KEY
-```
-
-The key belongs in the **host shell environment** running `asteroid-vla` or
-`asteroid_task_broker.py`—not in the repository, provider JSON, QNX image, or
-QNX guest. The silent prompt above avoids shell history and does not print the
-key. For persistent use, use your OS credential manager/secret injection to set
-`GEMINI_API_KEY` for the host process rather than committing a `.env` file.
+Use `asteroid ai configure` on the Ubuntu host or companion computer to enter
+the key in the masked setup window. `asteroid ai status` reports only whether a
+credential exists. If secure OS credential storage is unavailable or locked,
+setup fails rather than falling back to plaintext. Rotate any API key pasted
+into a chat or other shared system before configuring it.
 
 To bind a request to the robot's live compatible skill catalog and dispatch a
 goal after reviewing provider output:
@@ -331,18 +349,10 @@ After dispatch, the broker polls goal status and reports completion or failure;
 `--goal-timeout` (default 120 seconds) bounds the wait. A timed-out goal can
 still be running, so retain its goal ID for `asteroid_skillctl goal-status`.
 
-To register another Gemini ER model, provide its exact model ID and version:
-
-```sh
-./tools/asteroid-vla configure google.gemini-er-2 \
-  --adapter google-gemini-er \
-  --model-id gemini-robotics-er-2-preview \
-  --model-version preview \
-  --endpoint https://generativelanguage.googleapis.com/v1beta/models/gemini-robotics-er-2-preview:generateContent \
-  --auth-env GEMINI_API_KEY \
-  --description "Gemini Robotics ER 2 Preview"
-./tools/asteroid-vla select google.gemini-er-2
-```
+The active Gemini provider is configured in `ai/vla/providers.json` and uses
+`gemini-robotics-er-2-streaming-preview`. Do not add a key to that file. The
+older generate-content adapter remains available only for compatibility; it
+uses a separate API contract.
 
 For a **local model server** implementing Asteroid's generic JSON provider
 contract, use `--adapter asteroid-json-http` and supply a loopback endpoint,
@@ -354,8 +364,11 @@ robot-specific validation. The `select` command switches providers, and `list`
 shows the active model/version. The provider API, model access limits, response
 shape, and safety boundary are in the
 [provider contract](docs/interfaces/vla-provider-api-v1.md).
-No Gemini API key is configured in the development environment yet, so live
-inference has not run.
+The host credential is saved, but live inference has not been verified because
+the setup window's connection test failed; its key-redacted diagnostic is
+needed to identify the cause. The setup window is a host-side credential
+onboarding step, not a bundled desktop installer; QNX SDP/QEMU redistribution
+and an end-user platform installer remain separate packaging work.
 
 The provider returns a structured skill goal and capability requirements.
 Asteroid checks those requirements against the robot request and rejects

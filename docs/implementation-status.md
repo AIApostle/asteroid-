@@ -1,12 +1,15 @@
 # Asteroid implementation status
 
 **Checkpoint:** 2026-12-08
-**Product baseline:** `PRD.md` 0.1 with the H1, Asteroid Playground, and replaceable VLA requirements  
+**Product baseline:** `PRD.md` 0.1, with humanoid platform actions and removal
+of installable skills governed by
+[Decision 0009](decisions/0009-humanoid-platform-actions.md)
 **Engineering baseline:** `TECH.md`
 
 Asteroid is in foundational vertical-slice development. It has QNX-native
 processes and IPC, a simulator-backed hardware service, a Safety Service, and a
-native skill manager. The latest QEMU run booted the project-isolated H1 image,
+legacy native skill manager. The latest QEMU run booted the project-isolated
+H1 image,
 started Hardware, Safety, and Skill Manager through the multi-service
 Supervisor, read 19 H1 joint states and gripper feedback through QNX IPC, and
 reported all three services healthy while connected to the host MuJoCo bridge.
@@ -29,18 +32,20 @@ the installed QNX SDK and its existing images were not modified.
 | Skill lifecycle | QNX install/start/stop and goal API v1 runtime-verified; v2 and required-joint matching implemented | The historic QEMU guest verified v1 routing. V2 adds bounded JSON arguments, advertises each skill's API version and schema, validates JSON syntax, duplicate keys, and actuator-level field exclusions at the manager, and checks API version/action. Manifests can declare required joints; the Skill Manager checks them against live Hardware state during install/start/catalog discovery, and the broker includes the requirements in provider context. The H1 wave skill declares its shoulder and elbow requirements. A new `asteroid.gripper-set` skill instead depends on `gripper@1` and `gripper.command@1`, requests opening and duration as a structured goal, forwards motion only through Safety, and waits for gripper feedback to reach the target. Its QNX binary builds and packages successfully; staging includes it with both H1 and six-axis arm profile/policy pairs. The new skill and v2 structured dispatch still need QEMU runtime validation. The H1 skill validates `repetitions` from 1 to 3. Catalog pagination and v2 dispatch still need QEMU runtime validation. Skill start/stop cleanup uses bounded SIGTERM/SIGKILL escalation and reaping; newest lifecycle changes are build-verified but not runtime-revalidated. Earlier runtime evidence confirms v1 undeclared action rejection, fail-closed Safety rejection, and controlled stop. Resource enforcement, signatures, update/rollback, and stronger package controls remain. |
 | VLA-to-skill task brokerage | Host-side single-step and bounded closed-loop orchestration implemented; QNX runtime integration not yet verified | The broker reads strict JSON for provider responses, catalogs, profile configuration, and observations; duplicate keys and non-standard numeric constants fail closed. It supplies compatible skills/actions/capabilities and v2 schemas to the provider, defaults to proposal-only, validates v2 schemas and arguments itself, dispatches to an already-running skill, and polls goal status. Closed-loop mode refreshes observation after each completed skill, supplies bounded task history to the provider, and ends only when it returns a completion decision or reaches the action limit. `tools/asteroid-qnx-ssh` forwards only catalog, goal, structured goal, and goal-status commands to target `asteroid_skillctl`; QNX services retain native IPC. V1 carries action only; v2 forwards bounded JSON arguments. The manager checks API version/action; the skill validates task arguments. SSH credentials, host keys, and network reachability must be provisioned by deployment. |
 | Observation capture | Host MuJoCo Observation Service and broker integration implemented; rendering/runtime integration not yet verified | The loopback HTTP service reads joint/gripper feedback from the simulator bridge, applies it to the selected model, renders a PNG, and returns state plus image. The broker validates profile identity and host monotonic source timestamp, rejects stale/future or mismatched-clock observations, and can refuse dispatch when inference outlasts the configured age. This is a simulator scene camera, not a physical camera adapter. |
-| Replaceable model providers | Gemini ER 2 high-level proposal adapter configured; live inference not yet available | `asteroid-vla` accepts per-skill actions and action-specific schemas, validates proposals and arguments, and supplies goal argument fields to Gemini function calling. The active registry selects `gemini-robotics-er-2-preview` as an `embodied_reasoner`. No `GEMINI_API_KEY` is present, so no live model call has been made. Gemini ER 2 is a task-reasoning model, not the action-generating Gemini Robotics VLA. Physical observation capture and direct-action VLA support remain unimplemented. |
+| Replaceable model providers | Gemini ER 2 Streaming Preview SDK adapter and launchable host setup GUI implemented; live inference not yet verified | `./tools/asteroid-setup` opens a host wizard to test connectivity against the Gemini Live WebSocket endpoint and save the key in the OS credential manager; it can test saved credentials without re-entry and copy key-redacted error details. Provider files contain no key. The active registry selects `gemini-robotics-er-2-streaming-preview` through Google's `google-genai` Live API. The adapter sends one task request and at most one supplied image in a stateful session, accepts only a blocking high-level skill proposal/completion call, and applies the existing strict provider validation. Automated tests mock the SDK; no live API test was run. Google documents only blocking function calls as supported for this robotics endpoint. The broker reopens a session per decision, persistent camera streaming remains future work, and ER 2 is not a direct-action VLA. |
+| Humanoid action migration | Target architecture accepted; implementation not started | Decision 0009 replaces installable skills with a built-in, profile-aware humanoid action API. The QNX image, model adapter, and broker still use the legacy skill path. First build and test an H1 simulation action vertical slice; migrate Gemini and deployment; then remove the Skill Manager, package format, Playground distribution, and skill-specific examples. Walking, balance, and physical actuation remain unsupported. |
 
 ## Architectural alignment
 
-- The Supervisor, Hardware, Safety, simulator adapter, and Skill Manager process
-  boundaries remain. The local envelope expanded to protocol v2 and joint arrays
-  to 20 entries to hold the H1's 19 actuated joints.
+- The Supervisor, Hardware, Safety, and simulator adapter are retained platform
+  boundaries. The Skill Manager remains only as legacy runtime during the
+  migration. The local envelope expanded to protocol v2 and joint arrays to 20
+  entries to hold the H1's 19 actuated joints.
 - Asteroid Playground is a host-side distribution client. The QNX package
   manager continues to install local/offline package directories.
-- The VLA client runs outside the QNX motion loop. It proposes an installed
-  skill and structured goal. Skills use Asteroid interfaces, and motion remains
-  Safety-validated.
+- The current VLA client runs outside the QNX motion loop and proposes a legacy
+  installed skill goal. The target action API will expose only platform-owned,
+  profile-supported high-level actions; motion must remain Safety-validated.
 - The H1 obstacle course is a simulation target, not evidence of walking,
   balance, obstacle avoidance, or perception.
 - Playground SHA-256 checking detects package/catalog mismatch but does not
@@ -57,15 +62,14 @@ the installed QNX SDK and its existing images were not modified.
 
 ## Next engineering milestone
 
-The next engineering milestone is safe QNX boot integration and a host CLI
-lifecycle workflow for the validated Supervisor. Automated end-to-end tests
-for service failure/communication loss, skill install/run, and pick-and-place
-remain; so do runtime validation of MuJoCo observation capture and H1 v2
-structured dispatch, then a standard Ubuntu-to-QNX broker transport. Physical
-cameras and goal consumption beyond the H1 `wave` action remain missing.
-Automotive support is a later profile/adapter family; this repository has no
-vehicle profile or driverless car stack. Obstacle traversal still requires
-balance, locomotion, and sensing interfaces.
+The next product migration milestone is a built-in, versioned humanoid action
+API and a tested H1 simulation vertical slice that reaches Hardware only
+through Safety. Then migrate Gemini and deployment to that API before deleting
+the legacy skill subsystem. Separately, runtime validation of MuJoCo
+observation capture, broker transport, service failure/communication loss,
+and safe QNX boot integration remains. Physical cameras, walking, balance,
+locomotion, and physical humanoid adapters are not implemented. Automotive is
+outside the current humanoid product scope.
 
 ## Completion rule
 

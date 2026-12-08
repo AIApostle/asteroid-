@@ -16,6 +16,18 @@ def test_robot_id_rejects_path_traversal() -> None:
         main._validate_robot_id("../escape")
 
 
+def test_ai_configure_opens_setup_gui(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(main, "run_setup_gui", lambda provider_id: opened.append(provider_id))
+
+    result = runner.invoke(main.app, ["ai", "configure"])
+
+    assert result.exit_code == 0, result.output
+    assert opened == ["google.gemini-robotics-er-2"]
+
+
 def test_usable_ipv4_rejects_non_host_addresses() -> None:
     assert main._is_usable_ipv4("192.168.122.187")
     assert not main._is_usable_ipv4("0.0.0.0")

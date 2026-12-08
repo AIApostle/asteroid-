@@ -1,6 +1,7 @@
 # Decision 0006: Gemini Robotics ER 2 as the first public model trial
 
-**Status:** Accepted for prototype  
+**Status:** Superseded for provider transport and credential handling by
+[Decision 0008](0008-gemini-er2-streaming-host-adapter.md)
 **Date:** 2026-12-08
 
 ## Context

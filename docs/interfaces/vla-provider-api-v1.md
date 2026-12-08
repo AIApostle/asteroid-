@@ -23,15 +23,18 @@ array. Each provider entry has:
 }
 ```
 
-`adapter` selects `asteroid-json-http` (the default Asteroid provider contract)
-or `google-gemini-er` (Google's Gemini Robotics ER generate-content API).
+`adapter` selects `asteroid-json-http` (the default Asteroid provider contract),
+`google-gemini-er` (the legacy Gemini Robotics ER generate-content API), or
+`google-gemini-er-live` (Gemini Robotics ER 2 Streaming Preview through Google's
+Live API and Gen AI SDK).
 This API version accepts structured Asteroid skill-goal proposals. Its only
 named model role is `embodied_reasoner`; direct VLA action-chunk policies do
 not yet have an adapter in this API. `auth_env` is
 optional and names an environment variable whose value is sent as
-an HTTP Bearer token for the generic adapter. The Google Gemini adapter sends
-the environment value in Google's `x-goog-api-key` header. The registry stores
-no secret. Remote endpoints require
+an HTTP Bearer token for the generic adapter. The legacy Google Gemini adapter
+sends the environment value in Google's `x-goog-api-key` header; the Live
+adapter retrieves credentials from the host OS keyring. The registry stores no
+secret. Remote endpoints require
 HTTPS. Plain HTTP is accepted only for `localhost` or a loopback IP. Redirects
 are rejected to prevent credential forwarding. Provider selection is stored in
 `ai/vla/active-provider.json`, which can be overridden with `--active` for a
@@ -47,9 +50,9 @@ Asteroid request/response contract directly. Reconfigure an existing ID to upgra
 keeping the same provider slot; configure a second ID to keep two models
 available and switch between them with `select`. Configuration writes use an
 atomic replacement. The active provider cannot be removed until another one is
-selected. The configured provider receives one JSON POST and must return one JSON response. Inference
-requests are limited to 16 MiB, responses to 1 MiB, and the default timeout to
-60 seconds (configurable between 1 and 300 seconds).
+selected. The generic provider receives one JSON POST and must return one JSON
+response. Inference requests are limited to 16 MiB, responses to 1 MiB, and the
+default timeout to 60 seconds (configurable between 1 and 300 seconds).
 
 Example setup for a local model server:
 
@@ -67,28 +70,47 @@ with its new `--model-id`, `--model-version`, and `--endpoint`. To keep both
 versions available, configure the new version with a different provider ID and
 select it. Use an HTTPS endpoint for any non-loopback server.
 
-## Gemini Robotics ER adapter
+## Gemini Robotics ER 2 Streaming Live adapter
 
-`google.gemini-robotics-er-2` is the configured prototype provider. It calls
-Google's `gemini-robotics-er-2-preview` generate-content endpoint and supplies
-the instruction, profile, capabilities, installed skills, optional inline
-images, and observation state. The model can return one `propose_skill_goal`
-function call. Asteroid constrains the skill/capability choices to the supplied
-lists and validates the returned goal before printing it.
+`google.gemini-robotics-er-2` is configured to use
+`gemini-robotics-er-2-streaming-preview` through the official `google-genai`
+SDK and Live API. Run `./tools/asteroid-setup` or `asteroid ai configure` to
+open the host setup window. It masks the key, can test it by opening a Gemini
+Live WebSocket session, and stores it in the operating-system credential
+manager associated with the provider ID. The value is not written to the
+registry, source tree, environment, or QNX image. `asteroid ai status` checks
+for the credential without displaying it. If no secure OS credential backend
+is available, setup fails closed. The window can test an already-saved key
+without showing it again. Test failures provide a bounded copyable diagnostic
+with the entered key redacted.
 
-Set `GEMINI_API_KEY` in the shell environment before calling `infer`. The
-provider returns a proposal only: `asteroid-vla infer` does not start the skill
-or send a motion request. The current host environment has no Gemini API key, so
-this configured provider has not yet completed a live inference call. The ER 2
-endpoint is an embodied-reasoning model, not a robot-specific action policy.
+The adapter opens a stateful Live API session for one inference call, sends the
+task context and at most one supplied image, then accepts exactly one
+`propose_skill_goal` or `complete_task` function call. Robot tools are declared
+with blocking behavior because Google's current Robotics Streaming guide says
+only blocking function calls are supported on this endpoint. A
+`propose_skill_goal` call
+is only a proposal: the adapter validates it against Asteroid's installed-skill,
+capability, schema, and low-level-command rules before returning it. No model
+tool directly controls an actuator or bypasses Asteroid Safety.
+
+The current broker closed loop starts a new Live API session for each model
+decision. A persistent session spanning repeated camera frames, skill execution,
+and results is not yet implemented. Physical cameras and their authenticated
+transport are also not implemented. The current development observation source
+is MuJoCo.
+
+The configured ER 2 model is an embodied-reasoning model, not a robot-specific
+direct-action policy. The current host environment has no Gemini API key, and
+no live model inference has been run.
+
+The legacy `google-gemini-er` adapter still calls the standard ER 2
+generate-content endpoint and reads its key from the configured environment
+variable. New setups should use the Live adapter and OS credential manager.
 Google DeepMind currently describes Gemini Robotics 2.5 as its VLA and lists
 early access through a waitlist. Asteroid has no access or action adapter for
 it. Gemini Robotics On-Device 2 is a separate model and is not bundled. Do not
-treat the ER 2 proposal adapter as direct VLA motor control.
-Gemini Robotics ER 2 Streaming Preview is a separate stateful Live API endpoint
-with function calling, useful for a later observe/act/result session adapter;
-it still proposes Asteroid skill operations and is not the direct motor-action
-model. See the [Gemini Robotics model overview](https://deepmind.google/models/gemini-robotics/),
+treat ER 2 as direct VLA motor control. See the [Gemini Robotics model overview](https://deepmind.google/models/gemini-robotics/),
 [Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/),
 [Gemini Robotics ER 2 page](https://deepmind.google/models/gemini-robotics/embodied-reasoning/),
 [ER 2 streaming guide](https://ai.google.dev/gemini-api/docs/robotics-streaming),

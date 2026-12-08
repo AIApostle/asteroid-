@@ -15,6 +15,13 @@ from typing import Annotated, Any
 
 import typer
 
+from .ai_config import (
+    DEFAULT_GEMINI_PROVIDER,
+    CredentialStoreError,
+    get_api_key,
+)
+from .setup_gui import run_setup_gui
+
 ROOT = Path(__file__).resolve().parents[4]
 BUILD_ROOT = ROOT / "build"
 ROBOT_ROOT = BUILD_ROOT / "asteroid" / "robots"
@@ -29,8 +36,10 @@ app = typer.Typer(
 )
 robot_app = typer.Typer(no_args_is_help=True)
 image_app = typer.Typer(no_args_is_help=True)
+ai_app = typer.Typer(no_args_is_help=True)
 app.add_typer(robot_app, name="robot")
 app.add_typer(image_app, name="image")
+app.add_typer(ai_app, name="ai")
 
 
 @dataclass(frozen=True)
@@ -44,6 +53,37 @@ class RobotConfig:
 
 class CommandError(RuntimeError):
     """A required external command failed or is unavailable."""
+
+
+@ai_app.command("configure")
+def ai_configure(
+    provider_id: Annotated[
+        str,
+        typer.Option(help="Provider ID whose API key should be stored securely."),
+    ] = DEFAULT_GEMINI_PROVIDER,
+) -> None:
+    """Open the desktop wizard and store a provider key in the OS credential manager."""
+    try:
+        run_setup_gui(provider_id)
+    except CredentialStoreError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+
+@ai_app.command("status")
+def ai_status(
+    provider_id: Annotated[
+        str,
+        typer.Option(help="Provider ID whose credential status should be checked."),
+    ] = DEFAULT_GEMINI_PROVIDER,
+) -> None:
+    """Check whether a provider key exists without displaying it."""
+    try:
+        configured = bool(get_api_key(provider_id))
+    except CredentialStoreError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+    typer.echo(f"{provider_id}: {'configured' if configured else 'not configured'}")
 
 
 def _run(

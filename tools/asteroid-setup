@@ -1,0 +1,6 @@
+#!/bin/sh
+if ! command -v uv >/dev/null 2>&1; then
+    echo "asteroid-setup requires uv; install it and sync tools/asteroid-cli first." >&2
+    exit 127
+fi
+exec uv run --project "$(dirname "$0")/asteroid-cli" asteroid-setup "$@"
