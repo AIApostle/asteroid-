@@ -133,13 +133,101 @@ def test_setup_connection_uses_google_live_streaming_endpoint(
         SimpleNamespace(Client=FakeClient, errors=setup_gui.genai.errors),
     )
 
-    setup_gui.test_live_connection("mock-key")
+    assert setup_gui.test_live_connection("mock-key") is True
 
     assert captured["model"] == "gemini-robotics-er-2-streaming-preview"
     assert captured["client"] == {
         "api_key": "mock-key",
         "http_options": setup_gui.types.HttpOptions(api_version="v1beta"),
     }
+
+
+def test_setup_connection_accepts_completed_turn_without_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSession:
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def send_client_content(self, **_: object) -> None:
+            return None
+
+        async def receive(self) -> object:
+            yield SimpleNamespace(
+                server_content=SimpleNamespace(
+                    model_turn=SimpleNamespace(parts=[]),
+                    turn_complete=True,
+                )
+            )
+
+    class FakeLive:
+        def connect(self, **_: object) -> FakeSession:
+            return FakeSession()
+
+    class FakeAsyncClient:
+        live = FakeLive()
+
+        async def aclose(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, **_: object) -> None:
+            self.aio = FakeAsyncClient()
+
+    monkeypatch.setattr(
+        setup_gui,
+        "genai",
+        SimpleNamespace(Client=FakeClient, errors=setup_gui.genai.errors),
+    )
+
+    assert setup_gui.test_live_connection("mock-key") is False
+
+
+def test_setup_connection_rejects_stream_ending_before_turn_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSession:
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def send_client_content(self, **_: object) -> None:
+            return None
+
+        async def receive(self) -> object:
+            if False:
+                yield None
+
+    class FakeLive:
+        def connect(self, **_: object) -> FakeSession:
+            return FakeSession()
+
+    class FakeAsyncClient:
+        live = FakeLive()
+
+        async def aclose(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, **_: object) -> None:
+            self.aio = FakeAsyncClient()
+
+    monkeypatch.setattr(
+        setup_gui,
+        "genai",
+        SimpleNamespace(Client=FakeClient, errors=setup_gui.genai.errors),
+    )
+
+    with pytest.raises(
+        ai_config.CredentialStoreError,
+        match="ended before completing",
+    ):
+        setup_gui.test_live_connection("mock-key")
 
 
 def test_setup_connection_rejects_empty_key() -> None:

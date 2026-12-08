@@ -10,6 +10,14 @@ A robotics operating environment and platform
 > repository still contains that legacy implementation while the built-in
 > humanoid action API is designed and validated; it has not yet been removed.
 
+The humanoid product goal is for Asteroid to bridge supported robot hardware
+and AI models: manufacturers provide or validate the hardware integration,
+Asteroid discovers and configures that supported profile, and Gemini receives
+only the high-level actions available on that robot. Robot owners should not
+need to write the control software themselves. This is not universal
+plug-and-play for arbitrary hardware; each physical robot still needs a
+validated adapter, profile, and Safety configuration.
+
 ## 1. Executive Summary
 
 Asteroid is a robotics operating environment and development platform designed to simplify how robots are built, programmed, deployed, managed, and extended.

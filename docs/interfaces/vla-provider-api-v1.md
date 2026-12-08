@@ -82,7 +82,8 @@ registry, source tree, environment, or QNX image. `asteroid ai status` checks
 for the credential without displaying it. If no secure OS credential backend
 is available, setup fails closed. The window can test an already-saved key
 without showing it again. Test failures provide a bounded copyable diagnostic
-with the entered key redacted.
+with the entered key redacted. A completed Live turn with no text is reported
+as connected, but does not claim that usable text inference was verified.
 
 The adapter opens a stateful Live API session for one inference call, sends the
 task context and at most one supplied image, then accepts exactly one

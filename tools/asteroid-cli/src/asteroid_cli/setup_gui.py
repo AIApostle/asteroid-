@@ -21,13 +21,13 @@ from .ai_config import (
 MODEL_ID = "gemini-robotics-er-2-streaming-preview"
 
 
-def test_live_connection(api_key: str, timeout: float = 20.0) -> None:
+def test_live_connection(api_key: str, timeout: float = 20.0) -> bool:
     value = api_key.strip()
     if not value or len(value) > 4096:
         raise CredentialStoreError(
             "Enter a non-empty API key no longer than 4096 characters."
         )
-    async def connect(client: Any) -> None:
+    async def connect(client: Any) -> bool:
         try:
             async with asyncio.timeout(timeout):
                 async with client.aio.live.connect(
@@ -47,6 +47,7 @@ def test_live_connection(api_key: str, timeout: float = 20.0) -> None:
                         turn_complete=True,
                     )
                     response_text: list[str] = []
+                    turn_complete = False
                     async for message in session.receive():
                         server_content = message.server_content
                         if server_content and server_content.model_turn:
@@ -56,12 +57,13 @@ def test_live_connection(api_key: str, timeout: float = 20.0) -> None:
                                 if part.text
                             )
                         if server_content and server_content.turn_complete:
+                            turn_complete = True
                             break
-                    if not response_text:
+                    if not turn_complete:
                         raise CredentialStoreError(
-                            "Gemini Live connected but returned no text for the setup check."
+                            "Gemini Live ended before completing the setup check."
                         )
-                    return
+                    return bool(response_text)
         finally:
             await client.aio.aclose()
 
@@ -147,7 +149,8 @@ def run_setup_gui(provider_id: str = DEFAULT_GEMINI_PROVIDER) -> bool:
         root,
         text=(
             "Connect Gemini Robotics ER 2 Streaming Preview. The key stays on "
-            "this computer in its operating-system credential manager."
+            "this computer in its operating-system credential manager. This "
+            "configures cloud access only; it does not configure or enable a robot."
         ),
         justify="left",
         wraplength=460,
@@ -226,7 +229,10 @@ def run_setup_gui(provider_id: str = DEFAULT_GEMINI_PROVIDER) -> bool:
             parent=root,
         )
 
-    def finish_test(error: CredentialStoreError | None) -> None:
+    def finish_test(
+        error: CredentialStoreError | None,
+        received_text: bool | None,
+    ) -> None:
         nonlocal diagnostic
         test_button.configure(state="normal")
         save_button.configure(state="normal")
@@ -238,9 +244,15 @@ def run_setup_gui(provider_id: str = DEFAULT_GEMINI_PROVIDER) -> bool:
             return
         diagnostic = None
         copy_error_button.configure(state="disabled")
-        status_text.set(
-            "Gemini Live connection succeeded. You can now save the key securely."
-        )
+        if received_text:
+            status_text.set(
+                "Gemini Live connected and returned text. You can save the key securely."
+            )
+        else:
+            status_text.set(
+                "Gemini Live completed the check but returned no text. Connectivity "
+                "is confirmed; usable text output is not. You can still save the key."
+            )
 
     def copy_error() -> None:
         if diagnostic is None:
@@ -272,11 +284,13 @@ def run_setup_gui(provider_id: str = DEFAULT_GEMINI_PROVIDER) -> bool:
 
         def worker() -> None:
             try:
-                test_live_connection(_key_for_test(provider_id, api_key))
+                received_text = test_live_connection(
+                    _key_for_test(provider_id, api_key)
+                )
             except CredentialStoreError as caught_error:
-                root.after(0, finish_test, caught_error)
+                root.after(0, finish_test, caught_error, None)
                 return
-            root.after(0, finish_test, None)
+            root.after(0, finish_test, None, received_text)
 
         threading.Thread(target=worker, daemon=True).start()
 
