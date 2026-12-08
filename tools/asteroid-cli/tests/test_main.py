@@ -28,6 +28,41 @@ def test_ai_configure_opens_setup_gui(
     assert opened == ["google.gemini-robotics-er-2"]
 
 
+def test_robot_actions_prints_the_profile_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = {
+        "schema_version": 1,
+        "robot_profile_id": "unitree.h1.reference",
+        "actions": [
+            {
+                "id": "humanoid.wave",
+                "description": "Raise and return the left arm.",
+            }
+        ],
+    }
+    monkeypatch.setattr(main, "_robot_action_catalog", lambda _robot_id: catalog)
+
+    result = runner.invoke(main.app, ["robot", "actions", "sim-h1"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == catalog
+
+
+def test_robot_actions_reports_catalog_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(_robot_id: str) -> dict[str, object]:
+        raise main.CommandError("Action API is unavailable")
+
+    monkeypatch.setattr(main, "_robot_action_catalog", fail)
+
+    result = runner.invoke(main.app, ["robot", "actions", "sim-h1"])
+
+    assert result.exit_code == 1
+    assert "Action API is unavailable" in result.output
+
+
 def test_usable_ipv4_rejects_non_host_addresses() -> None:
     assert main._is_usable_ipv4("192.168.122.187")
     assert not main._is_usable_ipv4("0.0.0.0")

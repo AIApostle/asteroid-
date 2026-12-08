@@ -30,8 +30,14 @@ arguments must each be a single token.
 schema_version 1
 service hardware asteroid.hardware asteroid-hardware /data/asteroid/bin/asteroid_hardware_service - never --profile /etc/asteroid/robot_profile.json --host <mujoco-host> --port 7777 --identity-policy /etc/asteroid/identities.conf
 service safety asteroid.safety asteroid-safety /data/asteroid/bin/asteroid_safety_service hardware never --policy /etc/asteroid/safety_policy.conf --profile /etc/asteroid/robot_profile.json --identity-policy /etc/asteroid/identities.conf
-service skills asteroid.skill-manager asteroid-skill-manager /data/asteroid/bin/asteroid_skill_manager hardware,safety never --root /var/asteroid/skills --identity-policy /etc/asteroid/identities.conf
+service action-wave asteroid.action.wave asteroid-action-wave /data/asteroid/bin/asteroid_humanoid_wave_action hardware,safety never asteroid-action-wave 0 /etc/asteroid/robot_profile.json
+service action-gripper asteroid.action.gripper asteroid-action-gripper /data/asteroid/bin/asteroid_gripper_action hardware,safety never asteroid-action-gripper 0 /etc/asteroid/robot_profile.json
 ```
+
+The two `action-*` services are the built-in H1 MuJoCo action prototype
+described by [humanoid-action-api-v1.md](humanoid-action-api-v1.md). They
+replace installable skills in the target service topology. The repository still
+contains the legacy Skill Manager during the API migration.
 
 Replace `<mujoco-host>` with the host address reachable from the QNX guest; it
 is a documentation placeholder, not a literal accepted argument. Service

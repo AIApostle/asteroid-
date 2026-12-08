@@ -114,6 +114,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     target_include_directories(asteroid_skillctl PRIVATE core/ipc/include)
     target_link_libraries(asteroid_skillctl PRIVATE asteroid_qnx_ipc)
 
+    add_executable(asteroid_actionctl tools/actionctl.cpp)
+    target_link_libraries(asteroid_actionctl PRIVATE asteroid_qnx_ipc asteroid_common)
+
+    add_executable(asteroid_humanoid_wave_action
+        examples/skills/humanoid-wave/humanoid_wave.cpp)
+    target_compile_definitions(asteroid_humanoid_wave_action PRIVATE
+        ASTEROID_BUILTIN_ACTION_SERVICE=1)
+    target_include_directories(asteroid_humanoid_wave_action PRIVATE core/ipc/include
+        services/hardware/include services/safety/include)
+    target_link_libraries(asteroid_humanoid_wave_action PRIVATE asteroid_qnx_ipc
+        asteroid_common)
+
+    add_executable(asteroid_gripper_action
+        examples/skills/gripper-set/gripper_set.cpp)
+    target_compile_definitions(asteroid_gripper_action PRIVATE
+        ASTEROID_BUILTIN_ACTION_SERVICE=1)
+    target_include_directories(asteroid_gripper_action PRIVATE core/ipc/include
+        core/common/include services/hardware/include services/safety/include)
+    target_link_libraries(asteroid_gripper_action PRIVATE asteroid_qnx_ipc
+        asteroid_common)
+
     add_executable(asteroid_status_skill examples/skills/status-skill/status_skill.cpp)
     target_include_directories(asteroid_status_skill PRIVATE core/ipc/include
                                core/common/include)
@@ -178,7 +199,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
             asteroid_guardian
             asteroid_simulator_probe asteroid_hardware_service asteroid_hardware_probe
             asteroid_safety_service asteroid_safety_probe asteroid_skill_manager
-            asteroid_skillctl
+            asteroid_skillctl asteroid_actionctl asteroid_humanoid_wave_action
+            asteroid_gripper_action
         RUNTIME DESTINATION data/asteroid/bin
     )
     install(DIRECTORY "${CMAKE_BINARY_DIR}/packages/asteroid.status"
@@ -234,6 +256,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
              asteroid_simulator_probe
              asteroid_hardware_service asteroid_hardware_probe asteroid_safety_service
              asteroid_safety_probe)
+        list(APPEND ASTEROID_BUILD_TARGETS asteroid_actionctl
+             asteroid_humanoid_wave_action asteroid_gripper_action)
         list(APPEND ASTEROID_BUILD_TARGETS asteroid_skill_manager asteroid_skillctl
              asteroid_status_skill asteroid_humanoid_wave_skill asteroid_gripper_set_skill)
     endif()

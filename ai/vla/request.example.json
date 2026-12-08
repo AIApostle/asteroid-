@@ -4,14 +4,59 @@
   "robot": {
     "profile_id": "unitree.h1.reference",
     "capabilities": [
+      "manipulator@1",
       "joint_state_feedback@1",
       "motion.request@1",
-      "gripper@1"
+      "gripper@1",
+      "gripper.command@1"
     ],
-    "available_skills": ["asteroid.humanoid-wave"],
-    "available_skill_actions": {
-      "asteroid.humanoid-wave": ["wave"]
-    }
+    "available_actions": [
+      {
+        "id": "humanoid.wave",
+        "description": "Raise the left arm slowly and return it to its measured starting pose.",
+        "required_capabilities": [
+          "joint_state_feedback@1",
+          "motion.request@1"
+        ],
+        "arguments_schema": {
+          "type": "object",
+          "properties": {
+            "repetitions": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3
+            }
+          },
+          "required": ["repetitions"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "id": "humanoid.gripper.set_opening",
+        "description": "Move a supported gripper to a bounded opening and verify feedback.",
+        "required_capabilities": [
+          "gripper@1",
+          "gripper.command@1"
+        ],
+        "arguments_schema": {
+          "type": "object",
+          "properties": {
+            "opening_meters": {
+              "type": "number",
+              "minimum": 0.044,
+              "maximum": 0.09
+            },
+            "duration_ms": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 60000
+            }
+          },
+          "required": ["opening_meters", "duration_ms"],
+          "additionalProperties": false
+        }
+      }
+    ]
   },
   "observation": {
     "images": [],

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Connect a replaceable VLA proposal to the live Asteroid skill catalog."""
+"""Connect Gemini or another VLA provider to Asteroid's built-in action API."""
 from __future__ import annotations
 
 import argparse
@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILLCTL = ROOT / "build/qnx-x86_64-debug/asteroid_skillctl"
+ACTIONCTL = ROOT / "build/qnx-x86_64-debug/asteroid_actionctl"
 VLA = ROOT / "tools/asteroid_vla.py"
-SKILL_ID = re.compile(r"^[a-z][a-z0-9.-]{0,63}$")
-TOKEN = re.compile(r"^[a-z][a-z0-9._-]{0,31}$")
+ACTION_ID = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 CAPABILITY_ID = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
+CAPABILITY = re.compile(r"^[a-z][a-z0-9._-]{0,63}@[1-9][0-9]*$")
 MAX_OBSERVATION_BYTES = 16 * 1024 * 1024
 GOAL_SCHEMA_TYPES = {"object", "array", "string", "integer", "number", "boolean", "null"}
 FORBIDDEN_GOAL_KEYS = {"joint_targets", "joint_positions", "target_position_rad",
@@ -205,7 +205,7 @@ def validate_goal_value(schema: dict[str, Any], value: Any, path: str = "goal.ar
             raise BrokerError(f"{path} is outside its numeric bounds")
 
 
-def reject_low_level_goal_fields(value: Any, path: str = "goal") -> None:
+def reject_low_level_goal_fields(value: Any, path: str = "arguments") -> None:
     if isinstance(value, dict):
         for key, child in value.items():
             if not isinstance(key, str) or key.lower() in FORBIDDEN_GOAL_KEYS:
@@ -216,82 +216,90 @@ def reject_low_level_goal_fields(value: Any, path: str = "goal") -> None:
             reject_low_level_goal_fields(child, f"{path}[{index}]")
 
 
-def discover(skillctl: str, timeout: float) -> tuple[list[dict[str, Any]], list[str]]:
-    skills: list[dict[str, Any]] = []
+def discover_actions(
+    actionctl: str, timeout: float
+) -> tuple[str, list[dict[str, Any]], list[str]]:
+    try:
+        catalog = strict_json_loads(run_command([actionctl, "catalog"], timeout))
+    except ValueError as error:
+        raise BrokerError("Asteroid Action API returned invalid catalog JSON") from error
+    if (
+        not isinstance(catalog, dict)
+        or catalog.get("schema_version") != 1
+        or not isinstance(catalog.get("robot_profile_id"), str)
+        or not ACTION_ID.fullmatch(catalog["robot_profile_id"])
+        or not isinstance(catalog.get("actions"), list)
+    ):
+        raise BrokerError("Asteroid Action API returned an unsupported catalog")
+
+    actions: list[dict[str, Any]] = []
     capabilities: set[str] = set()
-    cursor: str | None = None
-    seen_cursors: set[str] = set()
-    while True:
-        argv = [skillctl, "catalog"]
-        if cursor is not None:
-            argv.append(cursor)
+    seen: set[str] = set()
+    for action in catalog["actions"]:
+        if (
+            not isinstance(action, dict)
+            or not isinstance(action.get("id"), str)
+            or not ACTION_ID.fullmatch(action["id"])
+            or action["id"] in seen
+            or not isinstance(action.get("description"), str)
+            or not action["description"]
+            or len(action["description"]) > 2048
+        ):
+            raise BrokerError("Asteroid Action API returned a malformed action")
+        required = action.get("required_capabilities")
+        if (
+            not isinstance(required, list)
+            or any(not isinstance(value, str) or not CAPABILITY.fullmatch(value) for value in required)
+            or len(set(required)) != len(required)
+        ):
+            raise BrokerError(f"Asteroid Action API returned invalid capabilities for {action['id']}")
+        schema = action.get("arguments_schema")
         try:
-            page = strict_json_loads(run_command(argv, timeout))
-        except ValueError as error:
-            raise BrokerError("Skill Manager returned invalid catalog JSON") from error
-        if not isinstance(page, dict) or page.get("schema_version") != 1 or not isinstance(page.get("skills"), list):
-            raise BrokerError("Skill Manager returned an unsupported goal catalog")
-        for skill in page["skills"]:
-            if (not isinstance(skill, dict) or not isinstance(skill.get("id"), str) or
-                    not SKILL_ID.fullmatch(skill["id"]) or not isinstance(skill.get("actions"), list) or
-                    not skill["actions"] or not isinstance(skill.get("required_capabilities"), list)):
-                raise BrokerError("Skill Manager returned a malformed catalog entry")
-            if any(not isinstance(action, str) or not TOKEN.fullmatch(action) for action in skill["actions"]):
-                raise BrokerError(f"Skill Manager returned invalid actions for {skill['id']}")
-            if any(not isinstance(capability, str) for capability in skill["required_capabilities"]):
-                raise BrokerError(f"Skill Manager returned invalid capabilities for {skill['id']}")
-            required_joints = skill.get("required_joints", [])
-            if (not isinstance(required_joints, list) or
-                    any(not isinstance(joint, str) or not TOKEN.fullmatch(joint)
-                        for joint in required_joints) or
-                    len(set(required_joints)) != len(required_joints)):
-                raise BrokerError(f"Skill Manager returned invalid joint requirements for {skill['id']}")
-            skill["required_joints"] = required_joints
-            if skill.get("goal_api_version", 1) not in (1, 2):
-                raise BrokerError(f"Skill Manager returned unsupported goal API for {skill['id']}")
-            api_version = skill.get("goal_api_version", 1)
-            if api_version == 2:
-                raw_schemas = skill.get("goal_schema_json")
-                if not isinstance(raw_schemas, str):
-                    raise BrokerError(f"Skill Manager omitted goal schemas for {skill['id']}")
-                try:
-                    schemas = strict_json_loads(raw_schemas)
-                except ValueError as error:
-                    raise BrokerError(f"Skill Manager returned invalid goal schemas for {skill['id']}") from error
-                if not isinstance(schemas, dict) or set(schemas) != set(skill["actions"]):
-                    raise BrokerError(f"Skill Manager returned incomplete goal schemas for {skill['id']}")
-                for action, schema in schemas.items():
-                    check_goal_schema(schema, f"{skill['id']}.{action}")
-                skill["goal_schemas"] = schemas
-            skills.append(skill)
-            capabilities.update(skill["required_capabilities"])
-        cursor = page.get("next_after")
-        if cursor is None:
-            break
-        if not isinstance(cursor, str) or not SKILL_ID.fullmatch(cursor) or cursor in seen_cursors:
-            raise BrokerError("Skill Manager returned an invalid or repeated catalog cursor")
-        seen_cursors.add(cursor)
-    skills.sort(key=lambda skill: skill["id"])
-    return skills, sorted(capabilities)
+            check_goal_schema(schema, f"{action['id']}.arguments_schema")
+        except BrokerError as error:
+            raise BrokerError(f"Asteroid Action API returned an invalid schema for {action['id']}: {error}") from error
+        if schema.get("type") != "object":
+            raise BrokerError(f"Asteroid Action API returned a non-object schema for {action['id']}")
+        action["required_capabilities"] = required
+        action["arguments_schema"] = schema
+        seen.add(action["id"])
+        capabilities.update(required)
+        actions.append(action)
+    actions.sort(key=lambda action: action["id"])
+    return catalog["robot_profile_id"], actions, sorted(capabilities)
 
 
-def wait_for_goal(skillctl: str, skill_id: str, goal_id: str,
-                  operation_timeout: float, goal_timeout: float) -> str:
+def wait_for_action(actionctl: str, action_id: str, goal_id: str,
+                    operation_timeout: float, goal_timeout: float) -> str:
     deadline = time.monotonic() + goal_timeout
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise BrokerError(f"goal {goal_id} did not finish within {goal_timeout:g} seconds; check it with goal-status")
-        status = run_command([skillctl, "goal-status", skill_id, goal_id],
-                             min(operation_timeout, remaining))
+            raise BrokerError(
+                f"action goal {goal_id} did not finish within {goal_timeout:g} seconds; "
+                "check it with action-status"
+            )
+        status = run_command(
+            [actionctl, "status", action_id, goal_id],
+            min(operation_timeout, remaining),
+        )
         fields = status.rsplit(" ", 1)
-        if len(fields) != 2 or fields[0] != goal_id or fields[1] not in ("running", "completed", "failed"):
-            raise BrokerError(f"Skill Manager returned an invalid status for goal {goal_id}: {status!r}")
+        if (
+            len(fields) != 2
+            or fields[0] != goal_id
+            or fields[1] not in ("running", "completed", "failed")
+        ):
+            raise BrokerError(
+                f"Asteroid Action API returned invalid status for goal {goal_id}: {status!r}"
+            )
         if fields[1] != "running":
             return fields[1]
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise BrokerError(f"goal {goal_id} is still running after {goal_timeout:g} seconds; check it with goal-status")
+            raise BrokerError(
+                f"action goal {goal_id} is still running after {goal_timeout:g} seconds; "
+                "check it with action-status"
+            )
         time.sleep(min(0.25, remaining))
 
 
@@ -311,8 +319,12 @@ def infer(request: dict[str, Any], vla: str, timeout: float) -> dict[str, Any]:
     return proposal
 
 
-def make_request(template: dict[str, Any], profile_id: str,
-                 skills: list[dict[str, Any]], capabilities: list[str]) -> dict[str, Any]:
+def make_action_request(
+    template: dict[str, Any],
+    profile_id: str,
+    actions: list[dict[str, Any]],
+    capabilities: list[str],
+) -> dict[str, Any]:
     if not isinstance(template, dict) or template.get("schema_version") != 1:
         raise BrokerError("input request must use schema_version 1")
     if not isinstance(template.get("instruction"), str) or not template["instruction"].strip():
@@ -322,12 +334,7 @@ def make_request(template: dict[str, Any], profile_id: str,
     template["robot"] = {
         "profile_id": profile_id,
         "capabilities": capabilities,
-        "available_skills": [skill["id"] for skill in skills],
-        "available_skill_actions": {skill["id"]: skill["actions"] for skill in skills},
-        "available_skill_schemas": {skill["id"]: skill["goal_schemas"]
-                                     for skill in skills if skill.get("goal_api_version") == 2},
-        "available_skill_joints": {skill["id"]: skill.get("required_joints", [])
-                                    for skill in skills},
+        "available_actions": actions,
     }
     return template
 
@@ -338,23 +345,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--profile", required=True, help="active Asteroid robot profile ID")
     parser.add_argument("--profile-config", type=Path,
                         help="active robot_profile.json used for the full capability set")
-    parser.add_argument("--skillctl", default=str(SKILLCTL),
-                        help="Skill Manager CLI (or executable wrapper that can reach the QNX device)")
+    parser.add_argument("--actionctl", default=str(ACTIONCTL),
+                        help="Asteroid action CLI or executable wrapper that can reach the QNX device")
     parser.add_argument("--vla", default=str(VLA), help="asteroid_vla.py executable")
     parser.add_argument("--timeout", type=float, default=120.0,
-                        help="maximum seconds for each Skill Manager operation and inference")
+                        help="maximum seconds for each Action API operation and inference")
     parser.add_argument("--goal-timeout", type=float, default=120.0,
-                        help="maximum seconds to wait for a dispatched skill goal to finish")
+                        help="maximum seconds to wait for a dispatched action goal to finish")
     parser.add_argument("--observation-url",
                         help="loopback Observation Service URL (overrides input observation)")
     parser.add_argument("--max-observation-age-ms", type=int, default=120_000,
                         help="maximum age allowed for dispatch after observation capture")
     parser.add_argument("--dispatch", action="store_true",
-                        help="dispatch the selected action to its already-running installed skill")
+                        help="dispatch the selected built-in action to its running QNX service")
     parser.add_argument("--closed-loop", action="store_true",
                         help="repeat observe, infer, execute, and observe until the model completes the task")
     parser.add_argument("--max-actions", type=int, default=8,
-                        help="maximum completed skill actions in a closed-loop task")
+                        help="maximum completed actions in a closed-loop task")
     return parser.parse_args()
 
 
@@ -381,9 +388,15 @@ def main() -> int:
             raise BrokerError("input request must be an object using schema_version 1")
         if not isinstance(template.get("instruction"), str) or not template["instruction"].strip():
             raise BrokerError("input request needs a non-empty instruction")
-        skills, capabilities = discover(args.skillctl, args.timeout)
-        if not skills:
-            raise BrokerError("no compatible running goal skills are available")
+        catalog_profile_id, actions, capabilities = discover_actions(
+            args.actionctl, args.timeout
+        )
+        if catalog_profile_id != args.profile:
+            raise BrokerError(
+                f"Action API profile {catalog_profile_id!r} does not match --profile {args.profile!r}"
+            )
+        if not actions:
+            raise BrokerError("no profile-compatible built-in actions are available")
         if args.profile_config:
             try:
                 profile = strict_json_loads(args.profile_config.read_text(encoding="utf-8"))
@@ -406,7 +419,11 @@ def main() -> int:
                     raise BrokerError("robot profile has duplicate capabilities")
                 capability_values.add(value)
             capabilities = sorted(capability_values)
-            missing = {capability for skill in skills for capability in skill["required_capabilities"]} - set(capabilities)
+            missing = {
+                capability
+                for action in actions
+                for capability in action["required_capabilities"]
+            } - set(capabilities)
             if missing:
                 raise BrokerError("robot profile omits catalog requirements: " + ", ".join(sorted(missing)))
         observation_capture_ns: int | None = None
@@ -420,7 +437,7 @@ def main() -> int:
         elif args.dispatch:
             observation_capture_ns = validate_observation_timestamp(
                 template["observation"], args.max_observation_age_ms)
-        request = make_request(template, args.profile, skills, capabilities)
+        request = make_action_request(template, args.profile, actions, capabilities)
         history: list[dict[str, Any]] = []
         request["robot"]["task_history"] = history
         completed_actions: list[dict[str, Any]] = []
@@ -432,44 +449,29 @@ def main() -> int:
                 explanation = proposal.get("explanation", "")
                 if (isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or
                         not 0.0 <= confidence <= 1.0 or not isinstance(explanation, str) or
-                        len(explanation) > 2048 or "skill_id" in proposal or "goal" in proposal):
+                        len(explanation) > 2048 or
+                        any(key in proposal for key in ("skill_id", "goal", "action_id", "arguments"))):
                     raise BrokerError("VLA task completion decision is malformed")
                 print(json.dumps({"schema_version": 1, "state": "completed",
                                   "actions": completed_actions, "decision": proposal}, indent=2))
                 return 0
-            skill_id = proposal.get("skill_id")
-            goal = proposal.get("goal")
-            if decision != "act" or not isinstance(skill_id, str) or not isinstance(goal, dict):
-                raise BrokerError("VLA proposal is missing a supported decision, skill_id, or goal")
-            if skill_id not in request["robot"]["available_skills"]:
-                raise BrokerError("VLA proposal selected a skill outside the current robot catalog")
-            action = goal.get("action")
-            if not isinstance(action, str) or action not in request["robot"]["available_skill_actions"].get(skill_id, []):
-                raise BrokerError("VLA proposal does not select a catalogued skill action")
-            reject_low_level_goal_fields(goal)
-            skill = next(item for item in skills if item["id"] == skill_id)
-            goal_api_version = skill.get("goal_api_version", 1)
-            arguments = {key: value for key, value in goal.items() if key != "action"}
-            if goal_api_version == 1:
-                unsupported = {key: value for key, value in arguments.items() if value not in (None, "", {}, [])}
-                if unsupported:
-                    raise BrokerError("selected skill uses goal API v1, which only carries action parameters: " +
-                                      ", ".join(sorted(unsupported)))
-            else:
-                if set(goal) != {"action", "arguments"}:
-                    raise BrokerError("goal API v2 proposals must contain only action and arguments")
-                arguments = goal.get("arguments")
-                if not isinstance(arguments, dict):
-                    raise BrokerError("goal API v2 proposals must include an arguments object")
-                try:
-                    validate_goal_value(skill["goal_schemas"][action], arguments)
-                except (KeyError, TypeError) as error:
-                    raise BrokerError(f"goal API v2 arguments could not be checked: {error}") from error
+            action_id = proposal.get("action_id")
+            arguments = proposal.get("arguments")
+            if decision != "act" or not isinstance(action_id, str) or not isinstance(arguments, dict):
+                raise BrokerError("VLA proposal is missing a supported action_id or arguments object")
+            action = next((item for item in actions if item["id"] == action_id), None)
+            if action is None:
+                raise BrokerError("VLA proposal selected an action outside the current built-in catalog")
+            reject_low_level_goal_fields(arguments)
+            try:
+                validate_goal_value(action["arguments_schema"], arguments)
+            except (KeyError, TypeError) as error:
+                raise BrokerError(f"built-in action arguments could not be checked: {error}") from error
             required = proposal.get("required_capabilities", [])
             if (not isinstance(required, list) or
-                    any(not isinstance(capability, str) or capability not in capabilities
-                        for capability in required)):
-                raise BrokerError("VLA proposal requires a capability absent from the active goal catalog")
+                    required != action["required_capabilities"] or
+                    any(capability not in capabilities for capability in required)):
+                raise BrokerError("VLA proposal capabilities do not match the selected action contract")
             if not args.dispatch:
                 print(json.dumps({"schema_version": 1, "dispatched": False,
                                   "proposal": proposal}, indent=2))
@@ -478,23 +480,26 @@ def main() -> int:
                     time.monotonic_ns() - observation_capture_ns > args.max_observation_age_ms * 1_000_000):
                 raise BrokerError("observation became stale before dispatch; capture again and retry")
             goal_id = "vla-" + uuid.uuid4().hex[:24]
-            if goal_api_version == 2:
-                arguments_json = json.dumps(arguments, separators=(",", ":"), ensure_ascii=False)
-                if len(arguments_json.encode("utf-8")) > 768:
-                    raise BrokerError("structured goal arguments exceed the 768-byte v2 limit")
-                payload_size = len(f"{skill_id}|{goal_id}|{action}|{arguments_json}".encode("utf-8"))
-                if payload_size >= 1024:
-                    raise BrokerError("structured goal arguments exceed Skill Manager IPC capacity")
-                command = [args.skillctl, "goal-json", skill_id, goal_id, action, arguments_json]
-            else:
-                command = [args.skillctl, "goal", skill_id, goal_id, action]
+            arguments_json = json.dumps(arguments, separators=(",", ":"), ensure_ascii=False)
+            if len(arguments_json.encode("utf-8")) > 768:
+                raise BrokerError("built-in action arguments exceed the 768-byte limit")
+            payload_size = len(f"{goal_id}|{arguments_json}".encode("utf-8"))
+            if payload_size >= 1024:
+                raise BrokerError("built-in action arguments exceed Action API IPC capacity")
+            command = [args.actionctl, "execute", action_id, goal_id, arguments_json]
             result = run_command(command, args.timeout)
-            state = wait_for_goal(args.skillctl, skill_id, goal_id, args.timeout, args.goal_timeout)
-            action_result = {"skill_id": skill_id, "goal_id": goal_id, "action": action,
-                             "arguments": arguments, "state": state}
+            state = wait_for_action(
+                args.actionctl, action_id, goal_id, args.timeout, args.goal_timeout
+            )
+            action_result = {
+                "action_id": action_id,
+                "goal_id": goal_id,
+                "arguments": arguments,
+                "state": state,
+            }
             completed_actions.append(action_result)
             if state == "failed":
-                raise BrokerError(f"skill goal {goal_id} failed; last dispatch response: {result}")
+                raise BrokerError(f"built-in action goal {goal_id} failed; last dispatch response: {result}")
             if not args.closed_loop:
                 print(json.dumps({"schema_version": 1, "dispatched": True, "state": state,
                                   **action_result, "result": result,

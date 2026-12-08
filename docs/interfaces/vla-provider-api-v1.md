@@ -17,7 +17,7 @@ array. Each provider entry has:
   "model_role": "embodied_reasoner",
   "model_id": "vendor/model-name",
   "model_version": "2026-01",
-  "description": "Hosted model that proposes Asteroid skill goals",
+  "description": "Hosted model that proposes Asteroid platform actions",
   "endpoint": "https://vla.example.net/asteroid/v1/infer",
   "auth_env": "ASTEROID_VLA_TOKEN"
 }
@@ -27,8 +27,8 @@ array. Each provider entry has:
 `google-gemini-er` (the legacy Gemini Robotics ER generate-content API), or
 `google-gemini-er-live` (Gemini Robotics ER 2 Streaming Preview through Google's
 Live API and Gen AI SDK).
-This API version accepts structured Asteroid skill-goal proposals. Its only
-named model role is `embodied_reasoner`; direct VLA action-chunk policies do
+This API version accepts structured proposals for Asteroid's built-in action
+catalog. Its only named model role is `embodied_reasoner`; direct VLA action-chunk policies do
 not yet have an adapter in this API. `auth_env` is
 optional and names an environment variable whose value is sent as
 an HTTP Bearer token for the generic adapter. The legacy Google Gemini adapter
@@ -87,13 +87,14 @@ as connected, but does not claim that usable text inference was verified.
 
 The adapter opens a stateful Live API session for one inference call, sends the
 task context and at most one supplied image, then accepts exactly one
-`propose_skill_goal` or `complete_task` function call. Robot tools are declared
-with blocking behavior because Google's current Robotics Streaming guide says
-only blocking function calls are supported on this endpoint. A
-`propose_skill_goal` call
-is only a proposal: the adapter validates it against Asteroid's installed-skill,
-capability, schema, and low-level-command rules before returning it. No model
-tool directly controls an actuator or bypasses Asteroid Safety.
+`propose_action` or `complete_task` function call. The Live API requires
+`BLOCKING` function-call declarations for robotics. The adapter returns its
+validated proposal promptly; it does not wait for robot motion inside the Live
+session. The host broker then submits the action to the QNX action service,
+which acknowledges the goal asynchronously while its worker executes through
+Safety. The broker polls the goal before requesting another model decision.
+Action arguments are validated against the installed platform catalog and
+low-level actuator fields are rejected.
 
 The current broker closed loop starts a new Live API session for each model
 decision. A persistent session spanning repeated camera frames, skill execution,
@@ -121,7 +122,7 @@ and [Gemini Robotics On-Device 2 model card](https://deepmind.google/models/mode
 
 The `asteroid-json-http` adapter can call a local model gateway over loopback
 HTTP or any provider over HTTPS. A local gateway must implement the Asteroid
-JSON request/response contract and return a constrained skill-goal proposal.
+JSON request/response contract and return a constrained built-in action proposal.
 This is a provider integration, not a bundled local model: model weights,
 inference runtime, robot-specific action decoding, and direct-action VLA
 support are not included. Provider selection is interchangeable, but all model
@@ -143,10 +144,22 @@ provider in this repository. See the [Isaac GR00T overview](https://developer.nv
   "robot": {
     "profile_id": "unitree.h1.reference",
     "capabilities": ["joint_state_feedback@1", "motion.request@1", "gripper@1"],
-    "available_skills": ["asteroid.manipulation.pick-and-place"],
-    "available_skill_actions": {
-      "asteroid.manipulation.pick-and-place": ["pick-and-place"]
-    }
+    "available_actions": [
+      {
+        "id": "humanoid.gripper.set_opening",
+        "description": "Move a supported gripper to a bounded opening and verify feedback.",
+        "required_capabilities": ["gripper@1", "gripper.command@1"],
+        "arguments_schema": {
+          "type": "object",
+          "properties": {
+            "opening_meters": {"type": "number", "minimum": 0.044, "maximum": 0.09},
+            "duration_ms": {"type": "integer", "minimum": 100, "maximum": 60000}
+          },
+          "required": ["opening_meters", "duration_ms"],
+          "additionalProperties": false
+        }
+      }
+    ]
   },
   "observation": {
     "images": [{"media_type": "image/jpeg", "data_base64": "..."}],
@@ -172,15 +185,15 @@ access robot control endpoints.
 {
   "schema_version": 1,
   "decision": "act",
-  "skill_id": "asteroid.manipulation.pick-and-place",
-  "goal": {"action": "pick-and-place", "object_id": "red-cup-17", "destination_id": "marked-table"},
+  "action_id": "humanoid.gripper.set_opening",
+  "arguments": {"opening_meters": 0.05, "duration_ms": 2000},
   "required_capabilities": ["gripper@1", "motion.request@1"],
   "confidence": 0.91,
   "explanation": "The cup is visible beside the table marker"
 }
 ```
 
-For a task that needs multiple skill actions, a provider may instead return a
+For a task that needs multiple actions, a provider may instead return a
 completion decision after inspecting the latest observation and `robot.task_history`:
 
 ```json
@@ -193,42 +206,28 @@ model judgment based on the supplied evidence, not a certified task-success
 signal.
 
 Asteroid parses strict JSON, rejecting duplicate object keys and non-standard
-numeric constants. It validates the schema, identifier, confidence range,
-response size, and that requested capabilities exist in the supplied robot profile. It rejects
-low-level actuator fields, including joint targets, raw commands, motor/actuator
-values, and joint velocities. If `available_skill_actions` is present, the
-response must include an action declared for its selected skill. The Skill
-Manager checks the installed package's `goal_action` declarations again at
-dispatch. The current `skillctl goal` operation dispatches only to an
-already-running skill; callers must start a compatible skill first. The
-provider CLI does not automatically dispatch proposals yet. Skills use
-documented Asteroid APIs.
+numeric constants. It validates the action ID, per-action JSON schema,
+capability contract, confidence range, response size, and rejects low-level
+actuator fields such as joint targets, raw commands, motor values, and joint
+velocities. The provider cannot add actions to the platform catalog.
 
-`tools/asteroid_task_broker.py` connects the VLA client to the live Skill
-Manager catalog. It follows `asteroid_skillctl catalog [next_after_skill_id]`
-pages, derives the allowlisted skills and actions, and uses the matching active
-robot profile's full capability set when `--profile-config` is supplied (or
-the catalog's required-capability union otherwise). It replaces those fields
-in the request, parses v2 schemas from the catalog, and runs provider inference.
-The broker supplies those schemas as `robot.available_skill_schemas`, mapping
-skill IDs to action-specific JSON Schema objects. The provider client supports
-object, array, string, integer, number, boolean, and null schemas with required
-fields, closed object properties, enums, and basic length/count/range bounds.
-By default the broker prints the validated proposal without dispatching. With
-`--dispatch`, it sends v1 action-only goals or v2 `goal.arguments` objects to
-an already-running skill via `asteroid_skillctl goal-json`. The manager
-rechecks the declared action and API version; the skill validates arguments
-before acting. The broker then polls `goal-status` until the skill reports
-`completed` or `failed`; `--goal-timeout` bounds this wait (default 120 seconds).
-On timeout the goal may still be running and can be inspected by its returned
-goal ID. `--skillctl` can point to a local CLI or an executable device-access
-wrapper; the broker does not itself implement Ubuntu-to-QNX networking. Restart discovery if a catalog
-page fails or the active skill set changes during pagination.
+`tools/asteroid_task_broker.py` reads the current catalog from
+`asteroid_actionctl catalog`, verifies the robot profile and its capability
+requirements, and supplies those built-in actions to the provider. By default
+it prints the validated proposal without dispatching. With `--dispatch`, it
+sends the action ID and bounded argument object through `asteroid_actionctl
+execute`; the action service validates the request again and submits any motion
+through Safety. The broker polls `status` until the goal reports `completed` or
+`failed`; `--goal-timeout` bounds this wait (default 120 seconds). On timeout
+the goal may still be running and can be inspected by its returned goal ID.
+`--actionctl` can point to the QNX CLI or an executable device-access wrapper;
+the broker does not itself implement Ubuntu-to-QNX networking.
+
 For a multi-action task, `--closed-loop` requires `--dispatch` and
-`--observation-url`. It waits for each skill to finish, captures a fresh
-observation, adds the completed action to `robot.task_history`, then asks the
-provider again until it declares completion or `--max-actions` is reached.
-The loop is bounded to 1–32 actions (default 8). Reaching the limit returns
+`--observation-url`. It waits for each action to finish, captures a fresh
+observation, adds the result to `robot.task_history`, then asks the provider
+again until it declares completion or `--max-actions` is reached. The loop is
+bounded to 1–32 actions (default 8). Reaching the limit returns
 `state: action_limit` and does not claim task success.
 Motion requests continue through the Safety Service. The provider client rejects
 timeouts, HTTP failures, malformed results, and incompatible capability

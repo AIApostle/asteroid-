@@ -9,36 +9,66 @@ import subprocess
 import sys
 
 
-COMMAND_ARITY = {"catalog": (0, 1), "goal": (3, 3), "goal-json": (4, 4),
-                 "goal-status": (2, 2)}
+SKILL_COMMAND_ARITY = {"catalog": (0, 1), "goal": (3, 3), "goal-json": (4, 4),
+                       "goal-status": (2, 2)}
+ACTION_COMMAND_ARITY = {
+    "actions": (0, 1),
+    "catalog": (0, 1),
+    "action": (3, 3),
+    "execute": (3, 3),
+    "action-status": (2, 2),
+    "status": (2, 2),
+}
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9._@:-]+$")
+ACTION_ID_PATTERN = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 
 
 def main() -> int:
     host = os.environ.get("ASTEROID_QNX_HOST", "")
     remote_skillctl = os.environ.get("ASTEROID_QNX_SKILLCTL", "/data/asteroid/bin/asteroid_skillctl")
+    remote_actionctl = os.environ.get("ASTEROID_QNX_ACTIONCTL", "/data/asteroid/bin/asteroid_actionctl")
     ssh = os.environ.get("ASTEROID_SSH", "ssh")
     if not HOST_PATTERN.fullmatch(host) or host.startswith("-"):
         print("asteroid-qnx-ssh: set ASTEROID_QNX_HOST to a QNX SSH target", file=sys.stderr)
         return 2
-    if not remote_skillctl.startswith("/") or "\n" in remote_skillctl:
-        print("asteroid-qnx-ssh: ASTEROID_QNX_SKILLCTL must be an absolute target path", file=sys.stderr)
-        return 2
     args = sys.argv[1:]
-    if not args or args[0] not in COMMAND_ARITY:
-        print("asteroid-qnx-ssh: supports catalog, goal, goal-json, and goal-status only", file=sys.stderr)
+    if not args:
+        print("asteroid-qnx-ssh: a supported action or legacy command is required", file=sys.stderr)
         return 2
-    minimum, maximum = COMMAND_ARITY[args[0]]
+    action_api = args[0] in ACTION_COMMAND_ARITY
+    command_arity = ACTION_COMMAND_ARITY if action_api else SKILL_COMMAND_ARITY
+    if args[0] not in command_arity:
+        print("asteroid-qnx-ssh: unsupported command", file=sys.stderr)
+        return 2
+    minimum, maximum = command_arity[args[0]]
     if not minimum <= len(args) - 1 <= maximum:
         print("asteroid-qnx-ssh: wrong number of arguments", file=sys.stderr)
         return 2
-    if args[0] in ("goal", "goal-json", "goal-status"):
+    if args[0] in (
+        "goal", "goal-json", "goal-status", "action", "execute",
+        "action-status", "status",
+    ):
         identifiers = args[1:3]
-        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", item)
-               for item in identifiers):
-            print("asteroid-qnx-ssh: invalid skill or goal identifier", file=sys.stderr)
+        valid = all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", item)
+                    for item in identifiers)
+        if action_api:
+            valid = bool(ACTION_ID_PATTERN.fullmatch(identifiers[0])) and bool(
+                re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,47}", identifiers[1])
+            )
+        if not valid:
+            print("asteroid-qnx-ssh: invalid action or goal identifier", file=sys.stderr)
             return 2
-    remote_command = shlex.join([remote_skillctl, *args])
+    remote_cli = remote_actionctl if action_api else remote_skillctl
+    variable = "ASTEROID_QNX_ACTIONCTL" if action_api else "ASTEROID_QNX_SKILLCTL"
+    if not remote_cli.startswith("/") or "\n" in remote_cli:
+        print(f"asteroid-qnx-ssh: {variable} must be an absolute target path", file=sys.stderr)
+        return 2
+    remote_args = {
+        "actions": "catalog",
+        "action": "execute",
+        "action-status": "status",
+    }.get(args[0], args[0])
+    remote_command = shlex.join([remote_cli, remote_args, *args[1:]])
     command = [ssh, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", host,
                remote_command]
     try:

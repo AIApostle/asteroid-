@@ -5,8 +5,8 @@
 
 ## Context
 
-Asteroid's legacy provider contract accepts observations and returns
-constrained high-level skill goals. The existing Gemini ER adapter used the standard
+Asteroid's provider contract accepts observations and returns constrained
+high-level platform actions. The initial Gemini ER adapter used the standard
 generate-content endpoint. Google provides a distinct
 `gemini-robotics-er-2-streaming-preview` model through a stateful Live API and
 the official `google-genai` SDK. ER 2 remains an embodied-reasoning model; it is
@@ -14,15 +14,15 @@ not a direct motor-action VLA.
 
 ## Decision
 
-Use the streaming-preview model through a host-side SDK adapter. The current
-legacy adapter declares `propose_skill_goal` and `complete_task`, using
-blocking tool-call behavior because Google's current Robotics Streaming guide
-states that only blocking function calls are supported. These Asteroid tools
-return proposals and do not execute physical actions. Return tool-call output
-through Asteroid's provider validation; never expose raw actuator functions to
-the model. The current task broker and installed skills validate and dispatch,
-with every motion request subject to Asteroid Safety. Decision 0009 governs
-migration to a built-in humanoid action API and removal of installable skills.
+Use the streaming-preview model through a host-side SDK adapter and Google's
+Live API. Declare `propose_action` and `complete_task` with `BLOCKING` behavior:
+the current Robotics Streaming guide says this endpoint supports only blocking
+function calls. The adapter returns a validated proposal promptly; it does not
+execute robot motion during the Live session. The host broker then dispatches
+the selected built-in action as an asynchronous QNX goal and polls its status.
+Never expose raw actuator functions to the model. Every motion request remains
+subject to Asteroid Safety. Decision 0009 governs retirement of the legacy
+installable-skill system.
 
 Collect the Google API key in the host setup window and store it only in the
 operating-system credential manager. Do not write it to source, provider JSON,

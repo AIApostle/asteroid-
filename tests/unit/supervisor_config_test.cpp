@@ -35,6 +35,28 @@ int main() {
     assert(services[2].id == "skills");
     assert(services[2].arguments.size() == 2);
 
+    const std::string action_services =
+        "schema_version 1\n"
+        "service hardware asteroid.hardware asteroid-hardware "
+        "/data/asteroid/bin/asteroid_hardware_service - never\n"
+        "service safety asteroid.safety asteroid-safety "
+        "/data/asteroid/bin/asteroid_safety_service hardware never\n"
+        "service action-wave asteroid.action.wave asteroid-action-wave "
+        "/data/asteroid/bin/asteroid_humanoid_wave_action hardware,safety never "
+        "asteroid-action-wave 0 /etc/asteroid/robot_profile.json\n"
+        "service action-gripper asteroid.action.gripper asteroid-action-gripper "
+        "/data/asteroid/bin/asteroid_gripper_action hardware,safety never "
+        "asteroid-action-gripper 0 /etc/asteroid/robot_profile.json\n";
+    assert(parse(action_services, services));
+    assert(services.size() == 4);
+    assert(services[0].id == "hardware");
+    assert(services[1].id == "safety");
+    assert(services[2].id == "action-wave");
+    assert(services[2].arguments.size() == 3);
+    assert(services[2].arguments[0] == "asteroid-action-wave");
+    assert(services[2].arguments[2] == "/etc/asteroid/robot_profile.json");
+    assert(services[3].id == "action-gripper");
+
     assert(!parse("service hardware asteroid.hardware asteroid-hardware "
                   "/data/asteroid/bin/asteroid_hardware_service - never\n",
                   services));

@@ -42,11 +42,14 @@ enabled on hardware.
 
 ## Migration status
 
-The current image and runtime still contain the legacy Skill Manager and skill
-packages. This decision records the target architecture; removal is not
-complete. The next implementation step is the built-in humanoid action
-interface and an H1 simulation vertical slice, then migrating Gemini and
-deployment before deleting the legacy subsystem.
+The host broker and VLA contract now use the built-in action catalog and
+`action_id`/`arguments`; Gemini Live declares only platform action tools. The
+QNX action CLI and H1 MuJoCo action services are implemented, and Supervisor
+configuration parsing is covered by host tests. The QNX action binaries have
+not yet been cross-built or exercised in the QEMU/MuJoCo runtime. Legacy
+Skill Manager binaries, manifests, examples, Playground, and docs remain
+temporarily; do not remove them until QNX build, staging, and runtime action
+round-trip tests pass.
 
 ## Consequences
 

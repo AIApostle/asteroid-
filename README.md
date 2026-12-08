@@ -198,7 +198,31 @@ and policy contracts are described in
 Caller grants and process identities are documented in
 [`docs/interfaces/identity-policy-v1.md`](docs/interfaces/identity-policy-v1.md).
 
+## Built-in humanoid action API
+
+Decision 0009 replaces installable robot skills with platform-owned actions.
+The first QNX action services are restricted to the reference H1 MuJoCo profile:
+wave and bounded gripper opening. They accept only high-level arguments and
+route every motion request through Safety. The sample Safety policy remains
+disabled, and the actions are not physical-hardware support.
+
+The QNX CLI exposes the active profile-compatible catalog and action goal
+status. After adding the action services to `/etc/asteroid/services.conf`, use
+the host CLI to inspect the running robot's actions:
+
+```sh
+asteroid robot actions <virtual-robot-id>
+```
+
+See the [built-in action interface](docs/interfaces/humanoid-action-api-v1.md)
+for the service configuration and request bounds. Gemini routing and deployment
+are still transitioning from the legacy skill implementation.
+
 ## Native skill lifecycle
+
+> **Legacy migration path:** This package manager and its examples are not part
+> of Asteroid's target humanoid product model. They remain temporarily while
+> the built-in action API is validated and Gemini/deployment are migrated.
 
 The QNX native Skill Manager validates and installs directory packages,
 checks exact capability versions and dependencies, and manages each native
@@ -266,15 +290,15 @@ for the package schema and current boundaries.
 
 ## Replaceable VLA providers
 
-Developers can switch the active skill-goal reasoning provider without changing
-the QNX services or compatible skills. The provider API does not yet accept
+Developers can switch the active action-reasoning provider without changing
+the QNX services or built-in action catalog. The provider API does not accept
 direct VLA action chunks. The configured cloud prototype is Google's
-`gemini-robotics-er-2-streaming-preview`, which proposes a high-level skill
-goal from the instruction, robot profile, installed skills, and optional image
-observations.
+`gemini-robotics-er-2-streaming-preview`, which proposes a high-level
+action from the instruction, active robot profile, built-in action catalog,
+and optional image observations.
 It is an embodied-reasoning model, not Gemini's direct-action VLA. Its output
-does not directly move the robot or start a skill; installed skills use
-Asteroid capabilities, and Safety validates motion. Asteroid uses Google's
+does not directly move the robot. The broker routes selected built-in actions
+through Asteroid's deterministic Safety Service. Asteroid uses Google's
 `google-genai` SDK and the Live API; the host-side setup window stores the API
 key in the operating-system credential manager, not in provider configuration,
 project files, or the QNX image.
@@ -292,9 +316,10 @@ endpoint, and saves it to the OS credential manager. It does not save to a
 project file. If the key is already saved, the test button can use it without
 re-entering it. Failed tests show a copyable, key-redacted diagnostic. The Live
 API adapter opens a stateful session for each provider inference, sends one
-supplied image with the task context, and returns one validated skill-goal
-proposal. The broker still validates proposals before dispatch; its current
-closed loop opens a new model session for each decision, so a persistent
+supplied image with the task context, and returns one validated action proposal.
+The host responds to Gemini promptly, then submits the QNX action goal outside
+the Live session and polls its asynchronous status. The current closed loop
+opens a new model session for each decision, so a persistent
 observe/act/result session remains future work. Live model inference has not
 been verified.
 
@@ -302,8 +327,8 @@ Google identifies Gemini Robotics 2.5 as the direct-action VLA for robots,
 including humanoids. As of 2026-12-08, Google DeepMind lists it as early access
 via a waitlist; Asteroid has neither access nor its model-specific action
 adapter. Do not substitute ER 2 or ordinary Gemini models and call them a VLA.
-The current usable cloud path is ER 2 proposing constrained Asteroid skill
-goals; the installed skill and Safety Service retain control. See the official
+The current usable cloud path is ER 2 proposing constrained Asteroid platform
+actions; the action service and Safety Service retain control. See the official
 [Gemini Robotics models](https://deepmind.google/models/gemini-robotics/),
 [Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/),
 and [Gemini Robotics ER 2 page](https://deepmind.google/models/gemini-robotics/embodied-reasoning/).
@@ -314,7 +339,7 @@ credential exists. If secure OS credential storage is unavailable or locked,
 setup fails rather than falling back to plaintext. Rotate any API key pasted
 into a chat or other shared system before configuring it.
 
-To bind a request to the robot's live compatible skill catalog and dispatch a
+To bind a request to the robot's live built-in action catalog and dispatch a
 goal after reviewing provider output:
 
 ```sh
@@ -324,30 +349,27 @@ goal after reviewing provider output:
   --profile-config simulation/asteroidbot/robot_profile.json --dispatch
 ```
 
-The broker needs `asteroid_skillctl` to reach the target QNX Skill Manager. For
-an SSH connected QNX guest, configure `ASTEROID_QNX_HOST` and use the included
-device wrapper:
+The broker needs `asteroid_actionctl` to reach the target QNX action services.
+For an SSH-connected QNX guest, configure `ASTEROID_QNX_HOST` and use the
+included device wrapper:
 
 ```sh
 export ASTEROID_QNX_HOST=root@192.0.2.10
 ./tools/asteroid_task_broker.py ./task-request.json \
   --profile unitree.h1.reference \
   --profile-config simulation/asteroidbot/robot_profile.json \
-  --skillctl ./tools/asteroid-qnx-ssh --dispatch
+  --actionctl ./tools/asteroid-qnx-ssh --dispatch
 ```
 
 The wrapper uses OpenSSH batch mode and the target binary at
-`/data/asteroid/bin/asteroid_skillctl` by default; override that path with
-`ASTEROID_QNX_SKILLCTL`. Provision SSH authentication, host-key verification,
-and network access for the deployment. The wrapper exposes catalog, goal,
-structured goal, and goal-status operations only. Dispatch requires the
-selected skill to be running and authorized. Goal API v1 skills accept only an
-action name; v2 skills receive schema-checked task arguments as JSON. The QNX
-manager validates JSON syntax, rejects duplicate keys and actuator-level
-fields, and the skill enforces its own action schema before acting.
-After dispatch, the broker polls goal status and reports completion or failure;
+`/data/asteroid/bin/asteroid_actionctl` by default; override that path with
+`ASTEROID_QNX_ACTIONCTL`. Provision SSH authentication, host-key verification,
+and network access for the deployment. The wrapper exposes only action catalog,
+execute, and status operations. The action service validates each argument
+against its compiled schema and sends motion requests through Safety. After
+dispatch, the broker polls goal status and reports completion or failure;
 `--goal-timeout` (default 120 seconds) bounds the wait. A timed-out goal can
-still be running, so retain its goal ID for `asteroid_skillctl goal-status`.
+still be running, so retain its goal ID for `asteroid_actionctl status`.
 
 The active Gemini provider is configured in `ai/vla/providers.json` and uses
 `gemini-robotics-er-2-streaming-preview`. Do not add a key to that file. The
@@ -370,15 +392,15 @@ needed to identify the cause. The setup window is a host-side credential
 onboarding step, not a bundled desktop installer; QNX SDP/QEMU redistribution
 and an end-user platform installer remain separate packaging work.
 
-The provider returns a structured skill goal and capability requirements.
-Asteroid checks those requirements against the robot request and rejects
-actuator-level fields. The selected skill still owns task execution through
-Asteroid APIs, and all motion remains Safety-validated. The VLA provider
-protocol is in [`docs/interfaces/vla-provider-api-v1.md`](docs/interfaces/vla-provider-api-v1.md).
-No model weights or hosted provider are bundled. The host-side task broker can
-now connect proposals to the live goal catalog and call either goal API;
-simulator observation capture is available through the loopback service, while
-physical cameras and standard QNX broker transport remain under development.
+The provider returns a structured action ID and arguments. Asteroid checks
+them against the active profile's built-in catalog and rejects actuator-level
+fields; the platform action service retains execution, and all motion remains
+Safety-validated. The VLA provider protocol is in
+[`docs/interfaces/vla-provider-api-v1.md`](docs/interfaces/vla-provider-api-v1.md).
+No model weights or hosted provider are bundled. The host-side task broker
+connects proposals to the live action catalog; simulator observation capture is
+available through the loopback service, while physical cameras and standard
+QNX broker transport remain under development.
 
 ## Robot profile and Safety configuration
 
@@ -463,12 +485,12 @@ observation is older than its configured age limit:
   --observation-url http://127.0.0.1:7780/v1/observation --dispatch
 ```
 
-For a multi-step task, add `--closed-loop`. After each skill completes, the
-broker fetches a new scene observation and asks the provider for the next skill
+For a multi-step task, add `--closed-loop`. After each action completes, the
+broker fetches a new scene observation and asks the provider for the next action
 or an explicit completion decision. The loop stops after 8 actions by default;
 set `--max-actions` from 1 to 32 to change the bound. Combine with
-`--skillctl ./tools/asteroid-qnx-ssh` and `ASTEROID_QNX_HOST` when the Skill
-Manager is running in a QNX guest.
+`--actionctl ./tools/asteroid-qnx-ssh` and `ASTEROID_QNX_HOST` when the action
+services are running in a QNX guest.
 
 Observation HTTP binds to loopback because this development service has no
 authentication or TLS. For headless rendering, configure MuJoCo's OpenGL

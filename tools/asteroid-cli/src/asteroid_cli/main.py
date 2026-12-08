@@ -447,6 +447,36 @@ def _ssh(robot_id: str, remote_command: list[str]) -> subprocess.CompletedProces
     )
 
 
+def _robot_action_catalog(robot_id: str) -> dict[str, Any]:
+    result = _ssh(
+        robot_id,
+        [
+            "/data/asteroid/bin/asteroid_actionctl",
+            "catalog",
+            "/etc/asteroid/robot_profile.json",
+        ],
+    )
+    try:
+        catalog = json.loads(result.stdout)
+    except (TypeError, ValueError) as error:
+        raise CommandError("QNX Action API returned invalid catalog JSON") from error
+    actions = catalog.get("actions") if isinstance(catalog, dict) else None
+    if (
+        not isinstance(catalog, dict)
+        or catalog.get("schema_version") != 1
+        or not isinstance(catalog.get("robot_profile_id"), str)
+        or not isinstance(actions, list)
+        or any(
+            not isinstance(action, dict)
+            or not isinstance(action.get("id"), str)
+            or not isinstance(action.get("description"), str)
+            for action in actions
+        )
+    ):
+        raise CommandError("QNX Action API returned an unsupported catalog")
+    return catalog
+
+
 def _wait_for_guest_boot(
     image_workspace: Path,
     timeout: float = 60.0,
@@ -621,24 +651,43 @@ def robot_stop(
 def robot_status(
     robot_id: Annotated[str, typer.Argument(help="Virtual robot ID.")],
 ) -> None:
-    """Discover the guest IP and check SSH and Skill Manager connectivity."""
+    """Discover the guest IP and check SSH and built-in action availability."""
     try:
         address = _robot_ip(robot_id)
         typer.echo(f"QNX guest IP: {address}")
         identity = _ssh(robot_id, ["uname", "-a"]).stdout.strip()
         typer.echo(f"SSH: connected ({identity})")
         try:
-            _ssh(robot_id, ["/data/asteroid/bin/asteroid_skillctl", "catalog"])
+            catalog = _robot_action_catalog(robot_id)
         except CommandError as error:
             typer.echo(
-                "Skill Manager: unavailable. The image contains Asteroid services "
-                "but does not auto-start them; service startup remains a separate "
-                "validated step.",
+                "Built-in Action API: unavailable. Verify that the action services "
+                "are included in the image and started by the Supervisor.",
                 err=True,
             )
             typer.echo(str(error), err=True)
             raise typer.Exit(1) from error
-        typer.echo("Skill Manager: reachable")
+        action_ids = [action["id"] for action in catalog["actions"]]
+        if not action_ids:
+            typer.echo(
+                "Built-in Action API: reachable, but no profile-compatible action "
+                "services are active.",
+                err=True,
+            )
+            raise typer.Exit(1)
+        typer.echo("Built-in actions: " + ", ".join(action_ids))
+    except CommandError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+
+@robot_app.command("actions")
+def robot_actions(
+    robot_id: Annotated[str, typer.Argument(help="Virtual robot ID.")],
+) -> None:
+    """List built-in actions supported by the configured profile and running services."""
+    try:
+        typer.echo(json.dumps(_robot_action_catalog(robot_id), indent=2))
     except CommandError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error

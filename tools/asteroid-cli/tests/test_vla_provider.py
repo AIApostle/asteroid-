@@ -42,14 +42,38 @@ class FakeOpener:
 
 
 def _request() -> dict[str, Any]:
+    return _action_request()
+
+
+def _action_request() -> dict[str, Any]:
     return {
         "schema_version": 1,
-        "instruction": "Check the robot status",
+        "instruction": "Wave once.",
         "robot": {
-            "profile_id": "test.humanoid",
-            "capabilities": ["joint_state_feedback@1"],
-            "available_skills": ["asteroid.status"],
-            "available_skill_actions": {"asteroid.status": ["status"]},
+            "profile_id": "unitree.h1.reference",
+            "capabilities": ["joint_state_feedback@1", "motion.request@1"],
+            "available_actions": [
+                {
+                    "id": "humanoid.wave",
+                    "description": "Raise and return the left arm.",
+                    "required_capabilities": [
+                        "joint_state_feedback@1",
+                        "motion.request@1",
+                    ],
+                    "arguments_schema": {
+                        "type": "object",
+                        "properties": {
+                            "repetitions": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 3,
+                            }
+                        },
+                        "required": ["repetitions"],
+                        "additionalProperties": False,
+                    },
+                }
+            ],
         },
         "observation": {"images": [], "state": {}},
     }
@@ -58,12 +82,77 @@ def _request() -> dict[str, Any]:
 def _response() -> dict[str, Any]:
     return {
         "schema_version": 1,
-        "skill_id": "asteroid.status",
-        "goal": {"action": "status"},
-        "required_capabilities": [],
+        "action_id": "humanoid.wave",
+        "arguments": {"repetitions": 1},
         "confidence": 0.9,
-        "explanation": "Status is available.",
+        "explanation": "A bounded wave is available.",
     }
+
+
+def test_builtin_action_response_is_checked_against_catalog_schema() -> None:
+    request = _action_request()
+    response = {
+        "schema_version": 1,
+        "action_id": "humanoid.wave",
+        "arguments": {"repetitions": 2},
+        "confidence": 0.9,
+        "explanation": "A bounded wave is available.",
+    }
+
+    result = vla.validate_response(response, request)
+
+    assert result["action_id"] == "humanoid.wave"
+    assert result["arguments"] == {"repetitions": 2}
+    assert result["required_capabilities"] == [
+        "joint_state_feedback@1",
+        "motion.request@1",
+    ]
+
+
+def test_builtin_action_response_rejects_out_of_schema_arguments() -> None:
+    request = _action_request()
+    response = {
+        "schema_version": 1,
+        "action_id": "humanoid.wave",
+        "arguments": {"repetitions": 2, "target_position_rad": 1.0},
+        "confidence": 0.9,
+        "explanation": "Attempt to provide a direct target.",
+    }
+
+    with pytest.raises(vla.VLAError):
+        vla.validate_response(response, request)
+
+
+def test_builtin_action_response_rejects_out_of_range_values() -> None:
+    response = {
+        "schema_version": 1,
+        "action_id": "humanoid.wave",
+        "arguments": {"repetitions": 4},
+        "confidence": 0.9,
+    }
+
+    with pytest.raises(vla.VLAError, match="outside its numeric bounds"):
+        vla.validate_response(response, _action_request())
+
+
+def test_vla_rejects_legacy_skill_requests_and_responses() -> None:
+    request = _action_request()
+    request["robot"].pop("available_actions")
+    request["robot"]["available_skills"] = ["asteroid.humanoid-wave"]
+
+    with pytest.raises(vla.VLAError, match="available_actions"):
+        vla.validate_request(request)
+
+    with pytest.raises(vla.VLAError, match="retired skill-goal"):
+        vla.validate_response(
+            {
+                "schema_version": 1,
+                "skill_id": "asteroid.humanoid-wave",
+                "goal": {"action": "wave"},
+                "confidence": 0.9,
+            },
+            _action_request(),
+        )
 
 
 def test_local_provider_uses_asteroid_json_contract(
@@ -78,12 +167,12 @@ def test_local_provider_uses_asteroid_json_contract(
 
     result = vla.call_provider(provider, _request(), timeout=12)
 
-    assert result["skill_id"] == "asteroid.status"
+    assert result["action_id"] == "humanoid.wave"
     assert opener.request.full_url == provider["endpoint"]
     assert opener.timeout == 12
 
 
-def test_gemini_cloud_adapter_sends_key_and_returns_validated_goal(
+def test_gemini_cloud_adapter_sends_key_and_returns_validated_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     opener = FakeOpener({
@@ -91,7 +180,7 @@ def test_gemini_cloud_adapter_sends_key_and_returns_validated_goal(
             "content": {
                 "parts": [{
                     "functionCall": {
-                        "name": "propose_skill_goal",
+                        "name": "propose_action",
                         "args": _response(),
                     }
                 }]
@@ -114,7 +203,7 @@ def test_gemini_cloud_adapter_sends_key_and_returns_validated_goal(
 
     result = vla.call_provider(provider, _request(), timeout=7)
 
-    assert result["skill_id"] == "asteroid.status"
+    assert result["action_id"] == "humanoid.wave"
     assert opener.request.get_header("X-goog-api-key") == "test-key-not-a-real-credential"
     assert opener.timeout == 7
 
@@ -190,18 +279,17 @@ class FakeLiveTypes:
             self.kwargs = kwargs
 
 
-def test_gemini_live_adapter_uses_blocking_skill_proposal_and_validates_result(
+def test_gemini_live_adapter_uses_blocking_action_proposal_and_validates_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     arguments = {
-        "skill_id": "asteroid.status",
-        "goal": {"action": "status"},
-        "required_capabilities": [],
+        "action_id": "humanoid.wave",
+        "arguments": {"repetitions": 1},
         "confidence": 0.9,
-        "explanation": "Status is available.",
+        "explanation": "A bounded wave is available.",
     }
     session = FakeLiveSession(
-        SimpleNamespace(name="propose_skill_goal", args=arguments, id="call-1")
+        SimpleNamespace(name="propose_action", args=arguments, id="call-1")
     )
     captured: dict[str, Any] = {}
 
@@ -235,14 +323,14 @@ def test_gemini_live_adapter_uses_blocking_skill_proposal_and_validates_result(
     monkeypatch.setattr(vla, "get_api_key", lambda provider_id: "mock-key")
     provider = vla.load_registry(vla.DEFAULT_REGISTRY)["providers"][0]
 
-    result = vla.call_provider(provider, _request(), timeout=7)
+    result = vla.call_provider(provider, _action_request(), timeout=7)
 
-    assert result["skill_id"] == "asteroid.status"
+    assert result["action_id"] == "humanoid.wave"
     assert captured["model"] == "gemini-robotics-er-2-streaming-preview"
     assert captured["client"]["api_key"] == "mock-key"
     declarations = captured["config"].kwargs["tools"][0]["function_declarations"]
     assert [item["name"] for item in declarations] == [
-        "propose_skill_goal",
+        "propose_action",
         "complete_task",
     ]
     assert all(item["behavior"] == "BLOCKING" for item in declarations)
@@ -263,7 +351,7 @@ def test_gemini_live_adapter_requires_keyring_credential(
 def test_gemini_live_config_is_accepted_by_google_genai_sdk() -> None:
     from google.genai import types
 
-    declarations = vla._gemini_live_declarations(_request())
+    declarations = vla._gemini_live_declarations(_action_request())
     config = vla._gemini_live_config(types, declarations)
 
     assert config.response_modalities == ["TEXT"]

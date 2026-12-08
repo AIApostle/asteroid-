@@ -34,6 +34,8 @@ enum class Operation : std::uint32_t {
     skill_goal_catalog = 30,
     skill_goal_dispatch_json = 31,
     skill_execute_goal_json = 32,
+    action_execute_json = 40,
+    action_query = 41,
     command_gripper = 15,
     validate_gripper = 16,
 };
