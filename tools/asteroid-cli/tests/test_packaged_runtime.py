@@ -98,7 +98,12 @@ def test_packaged_guest_provisions_ssh_and_pins_host_key(
         lambda _robot_id: (config, workspace, image_workspace),
     )
 
-    socket_path = main._packaged_serial_socket("asteroid-dev")
+    socket_path = tmp_path / "asteroid-dev-serial.sock"
+    monkeypatch.setattr(
+        main,
+        "_packaged_serial_socket",
+        lambda _robot_id: socket_path,
+    )
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(socket_path))
     server.listen(1)

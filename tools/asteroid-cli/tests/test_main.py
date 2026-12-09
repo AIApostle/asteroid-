@@ -44,6 +44,41 @@ def test_ai_configure_opens_setup_gui(
     assert opened == ["google.gemini-robotics-er-2"]
 
 
+@pytest.mark.parametrize("include_registry", [False, True])
+def test_packaged_setup_checks_ai_and_audio_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    include_registry: bool,
+) -> None:
+    runtime = tmp_path / "runtime"
+    output = runtime / "output"
+    output.mkdir(parents=True)
+    for filename in ("ifs.bin", "disk-qemu.vmdk", "disk-qemu"):
+        (output / filename).touch()
+    if include_registry:
+        registry = tmp_path / "ai/vla/providers.json"
+        registry.parent.mkdir(parents=True)
+        registry.write_text('{"schema_version": 1, "providers": []}', encoding="utf-8")
+
+    monkeypatch.setattr(main, "PACKAGE_MODE", True)
+    monkeypatch.setattr(main, "ROOT", tmp_path)
+    monkeypatch.setattr(main, "PACKAGED_RUNTIME", runtime)
+    monkeypatch.setattr(main.os, "access", lambda *_args: True)
+    monkeypatch.setattr(main.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setitem(
+        main.sys.modules,
+        "sounddevice",
+        SimpleNamespace(RawInputStream=lambda: None),
+    )
+
+    result = runner.invoke(main.app, ["setup"])
+
+    assert ("Gemini provider registry: available" in result.output) is include_registry
+    assert "Host microphone support: available" in result.output
+    assert "Host speech output: available" in result.output
+    assert result.exit_code == (0 if include_registry else 1)
+
+
 def test_robot_actions_prints_the_profile_catalog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

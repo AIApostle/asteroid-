@@ -46,13 +46,9 @@ source = { editable = "." }
 dependencies = [
     { name = "google-genai" },
     { name = "keyring" },
+    { name = "sounddevice" },
     { name = "typer" },
     { name = "websockets" },
-]
-
-[package.optional-dependencies]
-voice = [
-    { name = "sounddevice" },
 ]
 
 [package.dev-dependencies]
@@ -64,11 +60,10 @@ dev = [
 requires-dist = [
     { name = "google-genai", specifier = ">=1.55,<2" },
     { name = "keyring", specifier = ">=25.6,<26" },
-    { name = "sounddevice", marker = "extra == 'voice'", specifier = ">=0.5.1,<1" },
+    { name = "sounddevice", specifier = ">=0.5.1,<1" },
     { name = "typer", specifier = ">=0.15,<1" },
     { name = "websockets", specifier = ">=14,<17" },
 ]
-provides-extras = ["voice"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8.3,<9" }]

@@ -17,6 +17,16 @@ For product scope and design decisions, see the [product requirements](PRD.md),
 [technical contract](TECH.md), [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md),
 and [Decision 0010](docs/decisions/0010-separate-mujoco-test-fixture.md).
 
+## License
+
+Asteroid-authored source code and documentation are licensed under
+[Apache-2.0](LICENSE). Third-party components retain their own terms. In
+particular, QNX components in distributable images are proprietary and subject
+to QNX license and redistribution terms; the Unitree humanoid model assets
+carry the separate license in
+[`testing/mujoco/asteroidbot/models/humanoid/LICENSE`](testing/mujoco/asteroidbot/models/humanoid/LICENSE).
+The Apache license does not grant rights to those third-party materials.
+
 ## Current implementation
 
 The repository contains QNX platform services, the Asteroid host CLI, Gemini
@@ -27,6 +37,53 @@ or default QNX build. `asteroid start` runs a no-MuJoCo, virtual QNX reference
 profile; optional CLI voice uses the host microphone and local TTS. The default
 H1 Safety policy remains fail-closed. No physical humanoid adapter, walking,
 balance, robot-mounted audio, or production-ready autonomy is claimed.
+
+### QNX 8.0 implementation and verification
+
+Asteroid contains QNX-targeted platform code, not just a QNX mention:
+
+- `cmake/toolchains/qnx-x86_64.cmake` selects the QNX `qcc`/`q++` compilers and
+  the `gcc_ntox86_64` target from an initialized QNX SDP environment.
+- `CMakePresets.json` defines the `qnx-x86_64-debug-ninja` cross-build preset.
+- `core/ipc/qnx/`, `core/supervisor/`, and `services/*/qnx/` contain QNX IPC,
+  supervision, hardware, and Safety service implementations.
+- `tools/asteroid-cli/src/asteroid_cli/main.py` invokes the QNX build, stages
+  the deployment, and creates a QNX guest image through the SDK's
+  `mkqnximage`.
+
+The target demonstrated by this project is **QNX 8.0 x86_64 running in QEMU on
+an Ubuntu host**, not a physical robot. The recorded QEMU checks include
+Supervisor crash/heartbeat cleanup, graceful shutdown, and profile-compatible
+wave/gripper actions with Safety enforcement. The test scope and limitations
+are described in the [QNX virtual robot workflow](docs/development/virtual-robot.md).
+The MuJoCo H1 fixture is a separate, optional simulator integration; it is not
+the default virtual reference runtime.
+
+To reproduce the QNX build and launch the virtual reference from a source
+checkout, install Ubuntu build/QEMU tools and an authorized QNX SDP 8.0 for
+x86_64. The QNX SDK is licensed separately and is not included in this source
+repository:
+
+```sh
+sudo apt install build-essential cmake ninja-build qemu-system-x86 qemu-utils \
+  openssh-client
+source "$HOME/qnx800/qnxsdp-env.sh"
+uv sync --project tools/asteroid-cli
+uv run --project tools/asteroid-cli asteroid setup
+uv run --project tools/asteroid-cli asteroid start
+```
+
+`asteroid start` builds/stages the QNX image on first run, boots it in QEMU, and
+starts the virtual reference services. It opens the host Gemini credential
+setup on first use; save a key in the desktop credential manager to continue.
+The lower-level cross-build can be run separately with
+`cmake --preset qnx-x86_64-debug-ninja` and
+`cmake --build --preset qnx-x86_64-debug-ninja`.
+
+For a demonstration submission, record the QNX/QEMU reference actually running
+and show the service/action output. Keep the video under three minutes, publish
+it publicly on YouTube, and use only footage and audio you have rights to use.
+This repository does not yet include a public demonstration video.
 
 ## First-time setup on Ubuntu
 
@@ -46,9 +103,10 @@ it does not boot the guest or configure Gemini.
 
 On the first `asteroid start`, a masked Gemini setup window opens before QNX
 boots. Enter the API key, optionally test the connection, and choose **Save key
-securely**. The key is stored in the desktop's operating-system credential
-manager, not in a project file or the QNX image. Asteroid proceeds only after
-the key has been saved. Closing the window without saving cancels startup.
+securely**. The window closes after a successful save, and startup continues in
+the terminal. The key is stored in the desktop's operating-system credential
+manager, not in a project file or the QNX image. Closing the window without
+saving cancels startup.
 
 On later starts, Asteroid detects the saved key and asks whether you want to
 update it; the default is **No**. You can also open the setup window manually
@@ -85,11 +143,14 @@ unlocked. If your desktop does not provide one, install the suggested packages:
 sudo apt install libsecret-1-0 gnome-keyring
 ```
 
-Then log out and back in so the desktop credential service starts, and check
-again with `asteroid ai status`. If you saw “No supported operating-system
-credential backend is active,” install the updated Asteroid package; older
-builds may reject the desktop's secure chained keyring backend. File-based
-keyrings are intentionally rejected.
+The installer includes the Python microphone package, PortAudio, and eSpeak NG
+so `listen` is available without installing project extras. A host microphone
+is still required. Then log out and back in so the desktop credential service
+starts, and check again with `asteroid ai status`. For a source checkout, install
+`libsecret-1-0` and `gnome-keyring` if they are missing. If you saw “No
+supported operating-system credential backend is active,” install the updated
+Asteroid package; older builds may reject the desktop's secure chained keyring
+backend. File-based keyrings are intentionally rejected.
 
 ## Build on Ubuntu
 
@@ -458,8 +519,33 @@ certify them.
 ## Ubuntu installer and platform image provisioning
 
 See [First-time setup on Ubuntu](#first-time-setup-on-ubuntu) for installing and
-running the packaged reference image. The package includes the host CLI and
-prebuilt QNX/QEMU image; the QNX SDK is only needed to build images from source.
+running the packaged reference image. The package includes the host CLI, Gemini provider registry, required Python
+modules, audio runtime dependencies, and prebuilt QNX/QEMU image; the QNX SDK
+is only needed to build images from source.
+
+### Downloading Asteroid without cloning the repository
+
+Yes. Publish the installer as an asset on a GitHub Release. The repository is
+public at <https://github.com/AIApostle/asteroid->, but the generated `.deb` is
+under the ignored `dist/` directory and is not automatically uploaded when
+source code is pushed. A maintainer with authorized QNX redistribution rights
+can build the package with `tools/scripts/build-deb.sh`, create a release (for
+example, tag `v0.1.0`), and attach `dist/asteroid_0.1.0_amd64.deb` to it. Include
+a SHA-256 checksum and release notes; do not commit generated VM state, SSH
+keys, or credentials.
+
+After publishing, link the release from this README and give users the asset
+download URL. They can install it without Git:
+
+```sh
+sudo apt install ./asteroid_0.1.0_amd64.deb
+asteroid setup
+asteroid start
+```
+
+The repository's visibility does not grant permission to redistribute QNX
+components. Confirm the applicable QNX license and redistribution
+authorization before uploading any package that contains the QNX image.
 
 The packaged QNX runtime requires hardware virtualization with readable and
 writable `/dev/kvm`. Run `asteroid setup` to check availability. If your account

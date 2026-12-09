@@ -108,6 +108,25 @@ def test_store_api_key_rejects_empty_key(
         ai_config.store_api_key("test.provider", " \n ")
 
 
+def test_saving_key_closes_setup_before_startup_continues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(
+        setup_gui,
+        "store_api_key",
+        lambda provider_id, _api_key: events.append(f"saved:{provider_id}"),
+    )
+
+    setup_gui._store_key_and_close(
+        "test.provider",
+        "mock-key",
+        lambda: events.append("closed"),
+    )
+
+    assert events == ["saved:test.provider", "closed"]
+
+
 def test_get_api_key_does_not_expose_keyring_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

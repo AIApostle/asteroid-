@@ -79,8 +79,10 @@ uv pip install --target "$python_target" --python /usr/bin/python3 \
     --requirement "$temporary/requirements.txt" \
     "$wheel"
 
-mkdir -p "$package_root/opt/asteroid/profiles" "$package_root/opt/asteroid/tools"
+mkdir -p "$package_root/opt/asteroid/profiles" "$package_root/opt/asteroid/tools" \
+    "$package_root/opt/asteroid/ai"
 cp -a "$repo_root/profiles/virtual-humanoid" "$package_root/opt/asteroid/profiles/"
+cp -a "$repo_root/ai/vla" "$package_root/opt/asteroid/ai/"
 for name in asteroid-profile asteroid_profile.py asteroid-qnx-ssh asteroid_task_broker.py asteroid_vla.py; do
     install -m 0755 "$repo_root/tools/$name" "$package_root/opt/asteroid/tools/$name"
 done

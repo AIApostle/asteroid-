@@ -20,9 +20,12 @@ sudo apt install ./asteroid_<version>_amd64.deb
 asteroid start
 ```
 
-Gemini setup is optional. For the desktop setup flow, install the suggested
-`python3-tk`, `libsecret-1-0`, and `gnome-keyring` packages, then run
-`asteroid ai configure`.
+On first `asteroid start`, the desktop Gemini setup window opens and must
+successfully save a key before the QNX guest boots. The Debian package installs
+the Tk GUI, Secret Service/keyring, microphone/PortAudio, and eSpeak NG runtime
+dependencies. The desktop credential service must be running and unlocked. On
+later starts, Asteroid asks whether to replace the saved key.
+`asteroid ai configure` remains available to open the setup window manually.
 
 For example, if needed, run `sudo usermod -aG kvm "$USER"` before logging out
 and back in.
@@ -32,8 +35,9 @@ and back in.
 and provisions a unique SSH key and QNX host key through the local QEMU serial
 console. The package image contains no shared SSH identity. `asteroid ai
 configure` stores the Gemini key in the host credential manager; it is not
-copied into the QNX guest. The reference profile has no humanoid physics and
-does not control physical hardware.
+copied into the QNX guest. Saving the key closes the setup window and returns
+control to the terminal startup flow. The reference profile has no humanoid
+physics and does not control physical hardware.
 
 The release package is built by a maintainer with authorized QNX SDP 8.0
 redistribution rights:
@@ -145,13 +149,14 @@ runtime or hardware qualification.
 
 ### Optional: voice input on the host
 
-Voice capture requires a host microphone and PortAudio. Voice output uses
-locally installed eSpeak NG; Gemini ER returns text, not generated speech.
-Install the optional host dependencies and configure Gemini:
+Voice capture requires a host microphone; voice output uses local eSpeak NG.
+Gemini ER returns text, not generated speech. The Debian package installs the
+Python audio module and host audio dependencies. For a source checkout, install
+the native runtime packages and Python dependencies:
 
 ```sh
 sudo apt install -y libportaudio2 espeak-ng
-uv sync --project tools/asteroid-cli --group dev --extra voice
+uv sync --project tools/asteroid-cli --group dev
 uv run --project tools/asteroid-cli asteroid ai configure
 ```
 

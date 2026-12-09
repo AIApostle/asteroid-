@@ -4,8 +4,7 @@ Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: Asteroid maintainers <maintainers@asteroid.dev>
-Depends: python3 (>= 3.12), python3-tk, qemu-system-x86, qemu-utils, openssh-client
-Suggests: libsecret-1-0, gnome-keyring
+Depends: python3 (>= 3.12), python3-tk, libsecret-1-0, gnome-keyring, libportaudio2, espeak-ng, qemu-system-x86, qemu-utils, openssh-client
 Description: Asteroid QNX virtual humanoid reference runtime
  Asteroid provides a host CLI and a prebuilt QNX x86_64 reference image.
  Image builds require an Asteroid source checkout and the QNX SDK.

@@ -5,6 +5,7 @@ import asyncio
 import sys
 import threading
 import webbrowser
+from collections.abc import Callable
 from typing import Any
 
 from google import genai
@@ -110,10 +111,18 @@ def _key_for_test(provider_id: str, entered_key: str) -> str:
     return saved_key
 
 
+def _store_key_and_close(
+    provider_id: str,
+    api_key: str,
+    close_window: Callable[[], None],
+) -> None:
+    store_api_key(provider_id, api_key)
+    close_window()
+
+
 def run_setup_gui(provider_id: str = DEFAULT_GEMINI_PROVIDER) -> bool:
     try:
         import tkinter as tk
-        from tkinter import messagebox
     except ImportError as error:
         raise CredentialStoreError(
             "The desktop setup window requires Python Tk support."
@@ -213,21 +222,12 @@ def run_setup_gui(provider_id: str = DEFAULT_GEMINI_PROVIDER) -> bool:
     def save_key() -> None:
         nonlocal diagnostic
         try:
-            store_api_key(provider_id, key_entry.get())
+            _store_key_and_close(provider_id, key_entry.get(), root.destroy)
         except CredentialStoreError as error:
             status_text.set(f"Could not save API key: {error}")
             diagnostic = str(error)
             copy_error_button.configure(state="normal")
             return
-        key_entry.delete(0, tk.END)
-        diagnostic = None
-        copy_error_button.configure(state="disabled")
-        status_text.set("API key saved in the operating-system credential manager.")
-        messagebox.showinfo(
-            "Asteroid setup",
-            "The API key is stored securely on this computer.",
-            parent=root,
-        )
 
     def finish_test(
         error: CredentialStoreError | None,

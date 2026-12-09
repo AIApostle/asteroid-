@@ -1406,9 +1406,8 @@ def _capture_microphone_audio() -> bytes:
         import sounddevice as sd
     except (ImportError, OSError) as error:
         raise CommandError(
-            "Voice input is optional. Install it with "
-            "`uv sync --project tools/asteroid-cli --extra voice` and ensure "
-            "PortAudio is available on the host."
+            "Host microphone support is unavailable. Reinstall Asteroid and "
+            "ensure the PortAudio runtime is installed."
         ) from error
     if not sys.stdin.isatty():
         raise CommandError("Voice capture requires an interactive terminal.")
@@ -1597,7 +1596,36 @@ def setup() -> None:
             "KVM acceleration: "
             + ("available" if kvm_available else "unavailable (required)")
         )
-        if missing or not image_available or not kvm_available:
+        provider_registry_available = (
+            ROOT / "ai/vla/providers.json"
+        ).is_file()
+        typer.echo(
+            "Gemini provider registry: "
+            + ("available" if provider_registry_available else "missing")
+        )
+        try:
+            import sounddevice
+        except (ImportError, OSError):
+            voice_input_available = False
+        else:
+            voice_input_available = callable(sounddevice.RawInputStream)
+        typer.echo(
+            "Host microphone support: "
+            + ("available" if voice_input_available else "missing")
+        )
+        speech_output_available = shutil.which("espeak-ng") is not None
+        typer.echo(
+            "Host speech output: "
+            + ("available" if speech_output_available else "missing")
+        )
+        if (
+            missing
+            or not image_available
+            or not kvm_available
+            or not provider_registry_available
+            or not voice_input_available
+            or not speech_output_available
+        ):
             raise typer.Exit(1)
         return
     for name in ("QNX_HOST", "QNX_TARGET"):
