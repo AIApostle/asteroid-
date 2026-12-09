@@ -7,8 +7,9 @@ A robotics operating environment and platform
 > **Product direction:** Asteroid is a humanoid robotics operating platform,
 > not an agent framework, skills system, or application marketplace.
 > [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md) is the
-> controlling architecture decision. The retired package/skill subsystem is
-> removed and is not part of the product contract.
+> controlling action-architecture decision. [Decision 0010](docs/decisions/0010-separate-mujoco-test-fixture.md)
+> defines the separate simulator test boundary. The retired package/skill
+> subsystem is removed and is not part of the product contract.
 
 The humanoid product goal is for Asteroid to bridge supported robot hardware
 and AI models: manufacturers provide or validate the hardware integration,
@@ -25,7 +26,10 @@ to configure, operate, validate, and maintain supported humanoid robots.
 
 It provides a unified software layer between the underlying operating system, robotic hardware, applications, AI systems, and developers.
 
-Asteroid is built on top of QNX, leveraging its real-time operating system capabilities, process isolation, message-passing architecture, and reliability characteristics.
+The Asteroid platform distribution is built on the licensed QNX base operating
+system and combines it with Asteroid's runtime, hardware abstraction, Safety,
+built-in actions, and setup/deployment tools. QNX supplies the underlying OS;
+Asteroid does not replace or reimplement its kernel.
 
 Rather than requiring robotics developers to build every robot application, hardware interface, communication mechanism, and operational service from scratch, Asteroid provides a standardized environment in which these capabilities can be developed, deployed, and managed.
 
@@ -491,11 +495,13 @@ package or model response may register a new action at runtime.
 
 ## 10. Simulation Environment
 
-Simulation is a first-class part of Asteroid's development architecture. It is not a substitute for physical hardware validation.
+Simulation is a first-class part of Asteroid's development and test workflow.
+It is not a component of the Asteroid runtime or production robot image, and it
+is not a substitute for physical hardware validation.
 
 The initial simulation environment will use MuJoCo.
 
-The proposed development arrangement is:
+The test arrangement is:
 
 - Ubuntu acts as the development and simulation host.
 
@@ -507,11 +513,25 @@ The proposed development arrangement is:
 
 - A defined communication interface connects the simulated robot to Asteroid.
 
-The simulation adapter should expose the same conceptual hardware interfaces
-that physical robot adapters expose. This allows platform services and built-in
+The MuJoCo fixture is maintained separately under `testing/mujoco/` in the
+repository. It includes the host simulator, bridge, observation service, and
+test-only adapter. The `asteroid test mujoco` CLI command starts and manages
+those processes; `asteroid robot control` connects to the already-running test
+bridge and does not launch or stop it. The optional QNX adapter is excluded
+from default builds and is included only in the isolated QEMU test image.
+Physical robot images do not contain MuJoCo, its models, or host test tools.
+
+The test adapter exposes the same conceptual hardware interfaces that physical
+robot adapters should expose. This allows platform services and built-in
 actions to be tested against the simulated humanoid before physical deployment.
-Future simulation integrations should be possible without redesigning the core
-runtime.
+Future test fixtures should not require redesigning the core runtime.
+
+For a lightweight developer setup, Asteroid also provides a QNX virtual
+reference adapter that runs without the MuJoCo fixture. This adapter maintains
+synthetic joint and gripper state for action-routing and Safety integration
+tests; it does not simulate physics, sensors, balance, locomotion, or physical
+hardware behavior. It is not a substitute for MuJoCo or hardware-in-the-loop
+validation.
 
 ## 11. Security and Safety Requirements
 

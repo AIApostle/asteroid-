@@ -1,0 +1,11 @@
+This package contains QNX Neutrino RTOS components from QNX Software
+Development Platform 8.0.
+
+Copyright (c) 2024 BlackBerry Limited. All rights reserved.
+QNX, MOMENTICS, and NEUTRINO are trademarks or registered trademarks of
+BlackBerry Limited. All other trademarks are the property of their respective
+owners.
+
+QNX components remain proprietary and are redistributed only under the
+applicable QNX license and the redistribution authorization held by the
+package publisher. The QNX SDK and license keys are not included.

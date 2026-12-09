@@ -1,19 +1,22 @@
 # Asteroid implementation status
 
-**Checkpoint:** 2026-12-08
+**Checkpoint:** 2026-12-09
 **Product baseline:** `PRD.md` 0.1, with humanoid platform actions governed by
-[Decision 0009](decisions/0009-humanoid-platform-actions.md)
+[Decision 0009](decisions/0009-humanoid-platform-actions.md) and the separate
+simulator fixture governed by [Decision 0010](decisions/0010-separate-mujoco-test-fixture.md)
 **Engineering baseline:** `TECH.md`
 
-Asteroid is in foundational vertical-slice development. It has QNX-native
-processes and IPC, a simulator-backed hardware service, deterministic Safety,
-and built-in humanoid actions. QNX action targets cross-built and the isolated
-H1 image built successfully. In QEMU, the action catalog exposed wave and
-gripper; the packaged fail-closed policy rejected wave with E-stop active, and
-a bounded gripper action completed under a temporary simulation-only policy.
-The temporary policy was not packaged or applied to physical hardware. The
-project's isolated VM image is under ignored `build/`; the installed QNX SDK
-and its existing images were not modified.
+Asteroid is in foundational vertical-slice development. Its QNX-native
+processes and IPC, deterministic Safety, and built-in humanoid actions are
+separate from the simulator-backed test adapter. A no-MuJoCo QNX virtual
+reference adapter and `asteroid start` workflow now boot in QEMU and complete
+bounded wave/gripper actions through Safety. The MuJoCo fixture remains under
+`testing/mujoco/` and its adapter is enabled only for the H1 test image. CLI
+tests, host CTest, QNX cross-build, and the virtual-reference QEMU session pass.
+Voice input is optional host-microphone capture and uses Gemini Live; speech
+confirmation uses host TTS. The default checked-in Safety policies remain
+fail-closed. No physical humanoid adapter, robot-mounted audio, walking,
+balance, or production-ready autonomy is claimed.
 
 ## Milestone position
 
@@ -22,21 +25,25 @@ and its existing images were not modified.
 | QNX build and deployment | Existing platform builds and isolated image/boot flow verified; action targets cross-build | The CLI builds the project-isolated H1 QNX image, discovers the DHCP guest IP by QEMU MAC, pins the guest SSH key against the image's embedded public key, and connects with strict host-key checking. Asteroid config files are packaged at the image's writable `/etc` target. H1 profile and Safety policy staging validated. Physical deployment and a supported production boot policy remain. |
 | Local service IPC | Implemented, envelope v2 | QNX native request/reply and the Supervisor, Hardware, Safety, and action services work with the expanded 1024-byte envelope. All clients and services must be rebuilt/deployed as a set. |
 | Supervisor lifecycle | Multi-service coordinator and QNX guardian heartbeat watchdog exercised in QEMU; production fault containment remains open | A bounded v1 config parser rejects invalid versions, duplicate IDs/names/dependencies, unknown dependencies, cycles, and restart policies other than `never`; the QNX Supervisor starts services in dependency order under configured identities, checks aggregate health, and shuts down in reverse order. Host tests cover action-service config ordering. QEMU verified the action catalog and action execution path. The guardian's QNX 8.0 x86_64 smoke test passed SIGKILL cleanup, stalled-heartbeat cleanup, and graceful shutdown. It cannot contain processes that escape the group or inhibit actuators; guardian failure and physical actuator watchdog behavior are unresolved. Boot-time autostart and physical actuator use remain blocked. See ADR 0007 and `docs/interfaces/supervisor-platform-config-v1.md`. |
-| Hardware and Safety | H1 simulator adapter and fail-closed Safety service run in QEMU | The QNX Hardware probe read all 19 named joints and gripper feedback while the Hardware Service was connected to the host MuJoCo bridge. Supervisor health checks passed for Hardware and Safety. The Hardware Service validates profile/adapter capability agreement; Safety validates policy/profile consistency. `mujoco.tcp@1` is the only supported backend; physical adapters remain future work. The default policy remains fail-closed (`robot_enabled=false`, `emergency_stop_active=true`). This is simulator evidence, not hardware safety certification. |
-| MuJoCo and profile extensibility | H1 runtime validated; a six-axis arm profile and matching Safety policy are supplied | Menagerie Unitree H1 assets are vendored with BSD-3-Clause license and attribution. The active H1 profile has 19 controlled joints, a two-finger gripper, and profile-specific MuJoCo PD gains. A six-axis arm profile now uses the existing arm model and declares matching gripper, capability, and Safety contracts; `asteroid-profile validate` accepts the pair. H1 remains the only profile with MuJoCo/QNX runtime evidence; the arm profile is not runtime-validated. Balance, locomotion, and obstacle traversal are not implemented. |
-| Host simulator adapter path | Host and QNX runtime validated against the H1 MuJoCo bridge | The portable C++ TCP adapter and `asteroid_simulator_probe` build on host and QNX. Both the host simulator probe and QNX Hardware probe read all 19 named joints and gripper state from the host bridge. The headless bridge is suitable for the QEMU integration path. |
-| Profile-to-Safety validation | Host CLI implemented for MuJoCo profile/policy pairs | `asteroid-profile validate` checks declared robot profile, Safety joint order and bounds, optional gripper configuration, model file presence, and fail-safe settings. The H1 pair validates. MuJoCo loading is still required to verify named joints and actuators; physical adapter validation is outside this tool. |
+| Hardware and Safety | QNX virtual-reference adapter and H1 simulator adapter implemented; QEMU reference action routing verified | `asteroid.virtual.reference@1` supplies synthetic joint/gripper feedback and stores commands only after the Safety service approves them. QEMU verified the virtual action catalog plus bounded wave/gripper completion; the adapter has no physics. `mujoco.tcp@1` remains test-only, and physical adapters remain future work. Checked-in policies remain fail-closed (`robot_enabled=false`, `emergency_stop_active=true`). This is integration evidence, not hardware safety certification. |
+| MuJoCo test fixture | Separated under `testing/mujoco/`; host fixture tests pass | Menagerie Unitree H1 assets and the six-axis arm profile are kept in the test fixture, not the Asteroid runtime. Six fixture unit/integration tests pass, including the reference model TCP contract. H1 is the only profile with prior MuJoCo/QNX runtime evidence; the arm profile is not runtime-validated. Balance, locomotion, and obstacle traversal are not implemented. |
+| Host simulator adapter path | Test-only host adapter and probe build with explicit option | The C++ TCP adapter and `asteroid_simulator_probe` build on host when `ASTEROID_ENABLE_MUJOCO_TEST_ADAPTER=ON`. The default host build omits the adapter and probe. QNX test-image cross-build also succeeds with the option enabled; the post-move QEMU runtime is pending. |
+| Profile-to-Safety validation | Hardware-adapter-independent host validator | `asteroid-profile validate` checks the generic robot profile and Safety joint order/bounds, optional gripper configuration, and fail-safe settings. It accepts a vendor adapter without any simulator model. The MuJoCo fixture separately validates model-specific joints and actuators; this tool does not certify physical adapters. |
 | Built-in action API | QNX/QEMU simulation path verified; physical action support not established | The profile-aware catalog exposes bounded wave and gripper actions. QEMU confirmed E-stop rejection under the packaged policy and completion of a bounded gripper action with a temporary simulation-only policy. This is not physical hardware validation, walking/balance support, or safety certification. |
+| Interactive robot control CLI | `asteroid start` virtual-reference flow verified in QEMU; separate MuJoCo CLI retained | `asteroid start` creates a reference workspace and development SSH key, builds the QNX image on first use, boots QEMU, starts the virtual hardware/Safety/action services, and opens the CLI. End-to-end QEMU run completed catalog discovery, wave, and gripper actions, then shut services and QEMU down. The no-physics profile uses a temporary permissive policy only inside this QEMU session. `asteroid test mujoco` remains a separate optional fixture workflow. |
 | VLA-to-action task brokerage | Host-side single-step and bounded closed-loop orchestration implemented and tested; end-to-end live model runtime not verified | The broker reads the profile-matched built-in action catalog, validates each closed JSON argument schema, defaults to proposal-only, rejects low-level actuator fields, and dispatches through `asteroid_actionctl`. It polls asynchronous goals and can refresh observations between completed actions. `tools/asteroid-qnx-ssh` routes catalog, execute, and status commands. Host tests verify catalog validation, action-only dispatch, argument preservation, and status polling. No live Gemini inference test was run. |
-| Observation capture | Host MuJoCo Observation Service and broker integration implemented; rendering/runtime integration not yet verified | The loopback HTTP service reads joint/gripper feedback from the simulator bridge, applies it to the selected model, renders a PNG, and returns state plus image. The broker validates profile identity and host monotonic source timestamp, rejects stale/future or mismatched-clock observations, and can refuse dispatch when inference outlasts the configured age. This is a simulator scene camera, not a physical camera adapter. |
-| Replaceable model providers | Gemini ER 2 Streaming Preview SDK adapter and launchable host setup GUI implemented; live inference not yet verified | `./tools/asteroid-setup` opens a host wizard to test connectivity against the Gemini Live WebSocket endpoint and save the key in the OS credential manager; it can test saved credentials without re-entry and copy key-redacted error details. A completed Live turn with no text now reports connectivity separately from usable text output. Provider files contain no key. The active registry selects `gemini-robotics-er-2-streaming-preview` through Google's `google-genai` Live API. The adapter accepts only `propose_action` or `complete_task` and validates against the platform catalog; it uses the API-required `BLOCKING` declaration and returns the proposal before the broker dispatches an asynchronous QNX goal. Host tests mock the SDK; no live API test was run. The broker opens a new model session per decision, persistent camera streaming remains future work, and ER 2 is not a direct-action VLA. |
+| Observation capture | Test-only host MuJoCo Observation Service and broker integration implemented | The separate loopback HTTP service reads joint/gripper feedback from the test bridge, applies it to the selected model, renders a PNG, and returns state plus image. The broker validates profile identity and host monotonic source timestamp, rejects stale/future or mismatched-clock observations, and can refuse dispatch when inference outlasts the configured age. This is a simulator scene camera, not a physical camera adapter. |
+| Replaceable model providers and optional voice | Gemini ER 2 Streaming Preview SDK adapter and host microphone/TTS path implemented; live inference not verified | Provider credentials are held by the host OS credential manager. Gemini proposals must match the profile catalog and pass broker validation before QNX actions are dispatched. Optional `listen` captures at most 30 seconds of mono 16 kHz PCM from the host microphone and streams it to Gemini Live; local eSpeak NG speaks a short text confirmation. Tests mock the SDK and verify audio constraints/streaming shape; no live Gemini call or actual audio-device test was run. This does not implement a robot-mounted microphone/speaker, continuous audio, or speech/audio generation from ER 2. |
 | Humanoid action API | Simulation scope verified | The retired package installer and manager are removed. QNX action targets and image build passed; QEMU verified catalog discovery, E-stop rejection under default policy, and bounded gripper completion under a temporary simulation policy. Remaining work includes production boot integration, fault/communication-loss coverage, physical hardware adapters, validated locomotion and balance, and live Gemini end-to-end testing. |
 
 ## Architectural alignment
 
-- The Supervisor, Hardware, Safety, and simulator adapter are retained platform
-  boundaries. The local envelope is protocol v2 and joint arrays support 20
-  entries to hold the H1's 19 actuated joints.
+- The Supervisor, Hardware, and Safety services remain platform boundaries.
+  MuJoCo's adapter implementation is a separate optional test fixture that
+  implements the Hardware adapter contract. The default build also includes a
+  no-physics virtual-reference adapter for local QNX/QEMU integration tests.
+  The local envelope is protocol v2 and joint arrays support 20 entries to
+  hold the H1's 19 actuated joints.
 - The VLA client runs outside the QNX motion loop and proposes only a
   profile-supported platform action; motion must remain Safety-validated.
 - The H1 obstacle course is a simulation target, not evidence of walking,
@@ -52,11 +59,12 @@ and its existing images were not modified.
 
 ## Next engineering milestone
 
-The next product milestone is runtime validation of MuJoCo observation capture,
-broker transport, service failure/communication loss, and safe QNX boot
-integration. Physical cameras, walking, balance,
-locomotion, and physical humanoid adapters are not implemented. Automotive is
-outside the current humanoid product scope.
+The next product milestone is validating live Gemini connectivity/audio
+devices, then covering broker transport, service failure/communication loss,
+and safe QNX boot integration for supported hardware. The virtual-reference
+workflow is only an integration harness. Physical cameras, robot-mounted audio,
+walking, balance, locomotion, and physical humanoid adapters are not
+implemented. Automotive is outside the current humanoid product scope.
 
 ## Completion rule
 

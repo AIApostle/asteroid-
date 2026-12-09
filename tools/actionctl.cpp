@@ -77,8 +77,12 @@ bool has_joint(const asteroid::json::RobotProfileContract& profile,
 
 bool profile_supports(const ActionDefinition& action,
                       const asteroid::json::RobotProfileContract& profile) {
-    if (profile.robot_id != "unitree.h1.reference" ||
-        profile.adapter_id != "mujoco.tcp") return false;
+    const bool reference_backend =
+        (profile.robot_id == "unitree.h1.reference" &&
+         profile.adapter_id == "mujoco.tcp") ||
+        (profile.robot_id == "asteroid.humanoid.reference" &&
+         profile.adapter_id == "asteroid.virtual.reference");
+    if (!reference_backend) return false;
     for (const char* capability : action.required_capabilities) {
         if (capability[0] != '\0' && !has_capability(profile, capability)) return false;
     }

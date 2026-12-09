@@ -13,10 +13,13 @@
 
 This document is the technical source of truth for implementing Asteroid.
 
-Asteroid is a humanoid robotics operating platform above the underlying
-operating system. It configures supported robot hardware, coordinates platform
-services, exposes a profile-matched catalog of built-in actions, and connects
-replaceable model providers without allowing model output to bypass Safety.
+Asteroid is the integrated humanoid platform distribution built on the licensed
+QNX base operating system. The delivered platform combines QNX with Asteroid's
+runtime, hardware abstraction, Safety, built-in actions, and configuration
+tools; Asteroid does not replace or reimplement the QNX kernel. It configures
+supported robot hardware, coordinates platform services, exposes a
+profile-matched catalog of built-in actions, and connects replaceable model
+providers without allowing model output to bypass Safety.
 
 The analogy is about the product and ecosystem model, not a claim that Asteroid is a new kernel.
 
@@ -55,7 +58,9 @@ These rules are mandatory unless a future architecture decision explicitly chang
    issue raw actuator commands.
 9. Hardware-specific behavior belongs in validated profiles, hardware
    adapters, and Asteroid-owned action services.
-10. The simulator is an external development/test system. It is not part of the Asteroid runtime and must not become a mandatory dependency for a deployed robot.
+10. The simulator is a separate development/test fixture under
+    `testing/mujoco/`. It is not part of the Asteroid runtime, default build, or
+    physical-robot image.
 11. Do not introduce ROS 2, Kubernetes, or distributed orchestration into
     the first runtime milestone. The QNX runtime must remain usable offline.
 12. Treat VLA providers as replaceable external inference services. Model
@@ -168,9 +173,10 @@ Do not pass raw pointers between processes. Do not assume that a pointer or proc
 
 Shared memory may be used later for large sensor frames or high-throughput data, but it must have an explicit ownership, synchronization, and lifetime contract. Do not introduce shared memory before a measured need exists.
 
-**Between the QNX guest and Ubuntu-hosted simulator:** use TCP/IP initially.
-Keep this transport behind an Asteroid interface so the simulator transport can
-evolve without changing action contracts or the core capability model.
+**Between the QNX guest and the Ubuntu-hosted MuJoCo test fixture:** use TCP/IP.
+Keep this test transport behind the Asteroid hardware-adapter interface so
+simulation can evolve without changing action contracts or the core capability
+model. It is not a production hardware transport.
 
 The first simulator protocol may use a simple versioned message format. Keep
 messages structured and validate all incoming data. Do not make
@@ -180,11 +186,19 @@ simulator-specific messages the public action API.
 
 | Component | Initial choice | Runs where |
 |---|---|---|
-| Physics simulator | MuJoCo | Ubuntu host |
+| Physics simulator | MuJoCo test fixture | Ubuntu host, `testing/mujoco/` |
+| QNX-only integration reference | Virtual state adapter; no physics | QNX guest, default platform build |
 | Asteroid target | QNX 8.0 | QEMU guest |
-| Simulator bridge | Python initially | Ubuntu host |
-| Target-side adapter | C++ | QNX guest |
+| Simulator bridge and observation service | Python | Ubuntu host, test-only |
+| Target-side simulator adapter | C++ | QNX guest, optional test-image build |
 | Transport | TCP/IP | Host ↔ QNX guest |
+
+The virtual reference adapter allows the default QNX/QEMU developer flow to
+exercise service startup, profile matching, Safety-approved action routing,
+and state feedback without MuJoCo. It updates virtual joint/gripper state
+immediately and is not a physics model, sensor simulation, or physical
+hardware adapter. The `asteroid start` host command builds the image when
+needed, boots QEMU, starts platform services, and opens the action CLI.
 
 The primary reference embodiment is a simulated Unitree H1 humanoid with 19
 actuated joints, a simple hand gripper, and an obstacle-course scene. A
@@ -194,7 +208,7 @@ runtime-validated robot. The simulator profile and HAL wire contract can
 describe other articulated embodiments with 1–20 controlled joints. Gripper
 state and command support is optional and capability-declared.
 
-The intended simulation flow is:
+The optional QEMU test flow is:
 
 ```text
 Asteroid Action Service
@@ -203,24 +217,29 @@ Asteroid Platform API
       |
 Motion / Safety / Hardware Services
       |
-Simulator Hardware Adapter (QNX, C++)
+MuJoCo Test Adapter (QNX, C++)
       |
 TCP/IP bridge
       |
-MuJoCo bridge (Ubuntu, Python)
+MuJoCo Test Bridge (Ubuntu, Python)
       |
 MuJoCo physics simulation
 ```
 
-The simulator bridge translates between the defined Asteroid simulator
-protocol and MuJoCo. It must not become the owner of Asteroid's hardware
-abstraction or action lifecycle.
+The fixture translates between the versioned test protocol and MuJoCo. It must
+not become the owner of Asteroid's hardware abstraction or action lifecycle.
+The source, model assets, host bridge, and observation service live under
+`testing/mujoco/`; they are not installed into Asteroid's QNX image. The
+`asteroid test mujoco <robot-id>` command starts and manages the host test
+processes. `asteroid robot control` connects to the already-running test bridge
+and does not start or stop it.
 
-The portable MuJoCo TCP hardware adapter and its diagnostic probe are built
-for both the QNX guest and the Ubuntu host. The host probe helps developers
-inspect simulator protocol and capability/state compatibility before bringing
-up the QNX hardware and Safety services. It is diagnostic only and does not
-replace the QNX runtime path.
+The MuJoCo TCP adapter and diagnostic probe are test-only targets guarded by
+`ASTEROID_ENABLE_MUJOCO_TEST_ADAPTER`, which is off by default. The QEMU image
+builder enables it to include the simulator adapter and H1 test configuration.
+The production-oriented QNX build does not include them. The host probe helps
+developers inspect test protocol and capability/state compatibility; it is
+diagnostic only and does not replace the QNX runtime path.
 
 Do not make the first milestone depend on a physical robot. The same platform interfaces should later support a physical hardware adapter.
 
@@ -248,7 +267,7 @@ or model output may register new actions at runtime.
 | Host tests | Run on Ubuntu |
 | QNX integration tests | Run against QNX in QEMU |
 | IPC tests | Separate QNX processes exercising request/reply and failure paths |
-| Simulator integration | QNX guest connected to MuJoCo host |
+| Simulator integration | Optional QNX/QEMU test image connected to separate MuJoCo fixture |
 | Safety tests | Verify rejection of invalid, out-of-range, stale, or unauthorized commands |
 | Static checks | Compiler warnings, clang-format, clang-tidy where practical |
 | Regression tests | Preserve tests for every fixed defect |
@@ -286,7 +305,7 @@ Asteroid should be implemented as a collection of cooperating platform services 
 | Motion / Safety path | C++ | Validates and executes bounded platform motion requests |
 | Built-in Action Services | C++ | Expose profile-aware, versioned humanoid actions shipped with Asteroid |
 | Communication Service | C++ | Provides defined external communication interfaces where required |
-| Simulator Bridge | Python | Connects the Ubuntu MuJoCo simulation to the QNX target protocol |
+| MuJoCo Test Fixture | Python/C++ | Separate host test processes and optional QNX test adapter; excluded from the default platform build |
 | Model provider client | Python initially, host/companion side | Selects a model endpoint and validates structured action proposals |
 
 These are logical service boundaries. They do not all need to be implemented in the first milestone. Start with the smallest useful set and preserve the boundaries as the platform grows.
@@ -348,18 +367,25 @@ Task broker → built-in action service
         ↓ capability request
 Safety → Motion → profile-selected hardware adapter
                          ↙                  ↘
-                  MuJoCo simulator       physical robot
+              separate test fixture      physical robot
 ```
 
 This is the target architecture, not a claim that every block is implemented.
-The current implementation includes a Gemini ER 2 proposal client, a host
-MuJoCo Observation Service, host-side action brokerage, H1 MuJoCo action
-services, Safety-validated motion, and a MuJoCo adapter. Host contract tests and
-QNX cross-builds are distinct evidence; the action services still require a
-QEMU/MuJoCo round trip and fault-injection validation before the legacy
-package-based compatibility path is retired. Live Gemini inference,
-production action-policy adapters, physical camera capture, walking, balance,
-and physical humanoid adapters remain unverified or unimplemented.
+The current implementation includes a Gemini ER 2 proposal client, a separate
+host MuJoCo test fixture and Observation Service, host-side action brokerage,
+H1/reference action services, Safety-validated action routing, a no-physics
+QNX virtual reference adapter, and an optional MuJoCo adapter. The host CLI can
+capture bounded 16 kHz microphone audio for Gemini Live and speak a short
+confirmation with locally installed TTS; this is not robot-mounted audio.
+The fixture boundary is defined in
+[Decision 0010](docs/decisions/0010-separate-mujoco-test-fixture.md). Host
+contract tests and QNX cross-builds are distinct evidence. QEMU has verified
+the `asteroid start` virtual-reference workflow, profile action catalog, and
+bounded wave/gripper actions through Safety. `asteroid test mujoco` separately
+manages the physics fixture; `asteroid robot control` connects to that running
+fixture. Live Gemini inference, production hardware adapters, physical camera
+capture, robot-mounted audio, walking, and balance remain unverified or
+unimplemented.
 
 ### Robot profiles and hardware ports
 
@@ -370,22 +396,16 @@ a simulator or vendor device. A hardware integration is supported only after
 the profile, adapter, action mapping, and per-robot Safety limits are validated.
 A profile alone does not provide device support.
 
-For MuJoCo development, `asteroid-profile validate` checks that the profile
-and Safety policy agree on controlled joint ordering, gripper support, model
-path, capability declarations, simulation position-controller gains, and
-fail-safe settings before the bridge runs. Simulation gains tune only the
-MuJoCo torque controller; they do not configure a physical robot adapter.
-The current profile's optional `simulation_control` object accepts positive
-`position_kp_nm_per_rad` and `position_kd_nm_s_per_rad` values. The simulator
-starts each commanded trajectory from measured joint state, not a previous
-software target, so commands remain continuous after physical-model drift.
-The MuJoCo loader remains responsible for confirming that the declared joints
-and actuators exist in the selected model. Physical adapters need equivalent
-adapter-specific checks and runtime evidence; the profile validator is not a
-hardware certification tool.
+`asteroid-profile validate` checks that the profile and Safety policy agree on
+controlled joint ordering, gripper support, capability declarations, and
+fail-safe settings. It is hardware-adapter independent and does not validate
+simulator model files or certify a hardware integration. The MuJoCo fixture
+validates its own model, named joints, actuators, and simulation-specific
+controller settings when loading the test profile. Physical adapters need
+equivalent adapter-specific checks and runtime evidence.
 
-The active profile is the Unitree H1 in MuJoCo/QEMU. Other humanoid hardware
-profiles and physical adapters require their own implementation and validation.
+The current test profile is the Unitree H1 in MuJoCo/QEMU. Other humanoid
+hardware profiles and physical adapters require their own implementation and validation.
 Mobile robots and automotive systems are outside the current product scope.
 
 ### 4.2 Service design requirements
@@ -540,13 +560,12 @@ asteroid/
 │   ├── actions/
 │   └── communication/
 ├── adapters/
-│   ├── simulation/
 │   └── hardware/
 ├── actions/
 │   └── builtins/
-├── simulation/
-│   ├── mujoco/
-│   └── bridge/
+├── testing/
+│   └── mujoco/
+│       └── asteroidbot/
 ├── tools/
 │   ├── asteroid-cli/
 │   └── scripts/
@@ -722,9 +741,10 @@ Deliver:
 
 Do not claim certified functional safety. This milestone establishes initial software safety controls, not certification.
 
-### Milestone 5 — MuJoCo integration
+### Milestone 5 — Separate MuJoCo test fixture
 
-Deliver:
+Deliver under `testing/mujoco/`, outside the Asteroid runtime and default
+platform build:
 
 - MuJoCo Menagerie Unitree H1 model and its BSD-3-Clause license/attribution.
 - Asteroid scene with visible obstacles and a simple hand gripper.
@@ -732,9 +752,10 @@ Deliver:
   safety limits; the supplied H1 profile is the initial reference.
 - Python host bridge.
 - Versioned TCP/IP protocol.
-- QNX-side C++ simulator adapter.
+- Optional QNX-side C++ test adapter, excluded from default builds.
 - State feedback and command flow.
-- Reproducible simulation launch instructions.
+- A separate `asteroid test mujoco` process that starts and stops the host
+  fixture; `asteroid robot control` connects to it without managing it.
 
 Acceptance criteria:
 
@@ -765,8 +786,9 @@ Acceptance criteria:
 ### Milestone 7 — H1 QNX/QEMU vertical slice
 
 Deliver a repeatable H1 MuJoCo test that boots a project-isolated QNX image,
-starts Hardware, Safety, Supervisor, and built-in action services, connects the
-host model/observation broker, and exercises bounded actions.
+starts the fixture through `asteroid test mujoco` in a separate process,
+connects the Asteroid control CLI and host model/observation broker, and
+exercises bounded actions.
 
 Acceptance criteria:
 

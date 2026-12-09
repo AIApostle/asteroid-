@@ -10,8 +10,8 @@ build_dir=$(cd "$1" && pwd)
 stage_root=$2
 cmake_bin=${CMAKE:-cmake}
 source_root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-robot_profile=${3:-"$source_root/simulation/asteroidbot/robot_profile.json"}
-safety_policy=${4:-"$source_root/simulation/asteroidbot/safety_policy.conf"}
+robot_profile=${3:-"$source_root/profiles/virtual-humanoid/robot_profile.json"}
+safety_policy=${4:-"$source_root/profiles/virtual-humanoid/safety_policy.conf"}
 
 robot_profile_dir=$(CDPATH= cd -- "$(dirname "$robot_profile")" && pwd)
 robot_profile="$robot_profile_dir/$(basename "$robot_profile")"
@@ -22,9 +22,14 @@ if [ ! -f "$robot_profile" ] || [ ! -f "$safety_policy" ]; then
     exit 1
 fi
 
+profile_result=$("$source_root/tools/asteroid-profile" validate \
+    --profile "$robot_profile" --safety-policy "$safety_policy")
+adapter_id=$(printf '%s' "$profile_result" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["hardware_adapter"]["id"])')
+
 if [ ! -x "$build_dir/asteroid_supervisor" ] ||
    [ ! -x "$build_dir/asteroid_guardian" ] ||
-   [ ! -x "$build_dir/asteroid_hardware_service" ] ||
+   [ ! -x "$build_dir/asteroid_virtual_hardware_service" ] ||
    [ ! -x "$build_dir/asteroid_safety_service" ] ||
    [ ! -x "$build_dir/asteroid_actionctl" ] ||
    [ ! -x "$build_dir/asteroid_humanoid_wave_action" ] ||
@@ -34,9 +39,16 @@ if [ ! -x "$build_dir/asteroid_supervisor" ] ||
     exit 1
 fi
 
-"$source_root/tools/asteroid-profile" validate \
-    --profile "$robot_profile" \
-    --safety-policy "$safety_policy" >/dev/null
+if [ "$adapter_id" = "mujoco.tcp" ] &&
+   [ ! -x "$build_dir/asteroid_hardware_service" ]; then
+    echo "build directory is missing the MuJoCo test hardware service" >&2
+    exit 1
+fi
+if [ "$adapter_id" != "mujoco.tcp" ] &&
+   [ "$adapter_id" != "asteroid.virtual.reference" ]; then
+    echo "unsupported hardware adapter for QNX deployment: $adapter_id" >&2
+    exit 1
+fi
 
 mkdir -p "$stage_root"
 stage_root=$(cd "$stage_root" && pwd)

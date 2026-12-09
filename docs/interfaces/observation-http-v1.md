@@ -1,6 +1,6 @@
-# Host Observation Service HTTP v1
+# MuJoCo Test Observation Service HTTP v1
 
-**Scope:** Development Observation Service for the host MuJoCo adapter
+**Scope:** Test-only Observation Service in `testing/mujoco/asteroidbot`
 **Default bind:** `127.0.0.1:7780`
 **Endpoint:** `GET /v1/observation`
 
@@ -51,10 +51,10 @@ pre-supplied observation likewise requires a fresh host monotonic timestamp.
 The broker can capture an observation immediately before provider inference:
 
 ```sh
-tools/asteroid-observe --bridge-host 127.0.0.1 --bridge-port 7777 --port 7780
+testing/mujoco/asteroid-observe --bridge-host 127.0.0.1 --bridge-port 7777 --port 7780
 tools/asteroid_task_broker.py task-request.json \
   --profile unitree.h1.reference \
-  --profile-config simulation/asteroidbot/robot_profile.json \
+  --profile-config testing/mujoco/asteroidbot/robot_profile.json \
   --observation-url http://127.0.0.1:7780/v1/observation --dispatch
 ```
 

@@ -14,6 +14,11 @@ dependencies = [
 asteroid = "asteroid_cli.main:app"
 asteroid-setup = "asteroid_cli.setup_gui:main"
 
+[project.optional-dependencies]
+voice = [
+    "sounddevice>=0.5.1,<1",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3,<9",

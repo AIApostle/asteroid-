@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a MuJoCo robot profile and its matching Asteroid safety policy."""
+"""Validate a robot profile and its matching Asteroid safety policy."""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +28,7 @@ def reject_json_constant(value: str) -> None:
     raise ValueError(f"non-standard JSON constant: {value}")
 
 
-def read_profile(path: Path) -> tuple[dict[str, Any], Path]:
+def read_profile(path: Path) -> tuple[dict[str, Any], Path | None]:
     try:
         profile = json.loads(path.read_text(encoding="utf-8"),
                              object_pairs_hook=unique_object,
@@ -47,8 +47,6 @@ def read_profile(path: Path) -> tuple[dict[str, Any], Path]:
             not isinstance(adapter.get("interface_version"), int) or
             adapter["interface_version"] <= 0):
         raise ProfileError("hardware_adapter must declare an id and positive interface_version")
-    if adapter["id"] != "mujoco.tcp" or adapter["interface_version"] != 1:
-        raise ProfileError("this MuJoCo profile validator supports hardware_adapter mujoco.tcp@1 only")
     frame = profile.get("coordinate_frame")
     if not isinstance(frame, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,62}", frame):
         raise ProfileError("coordinate_frame must be a non-empty identifier")
@@ -90,20 +88,9 @@ def read_profile(path: Path) -> tuple[dict[str, Any], Path]:
         if isinstance(gap, bool) or not isinstance(gap, (float, int)) or not math.isfinite(gap) or gap < 0:
             raise ProfileError("a gripper profile needs a finite non-negative gripper_nominal_gap_m")
     model = profile.get("model")
-    if not isinstance(model, str) or not model:
-        raise ProfileError("profile must identify its MuJoCo model")
-    model_path = (path.parent / model).resolve()
-    if not model_path.is_file():
-        raise ProfileError(f"MuJoCo model does not exist: {model_path}")
-    simulation_control = profile.get("simulation_control", {})
-    if not isinstance(simulation_control, dict):
-        raise ProfileError("simulation_control must be an object")
-    for key in ("position_kp_nm_per_rad", "position_kd_nm_s_per_rad"):
-        value = simulation_control.get(key)
-        if (value is not None and
-                (isinstance(value, bool) or not isinstance(value, (int, float)) or
-                 not math.isfinite(value) or value <= 0)):
-            raise ProfileError(f"simulation_control.{key} must be finite and positive")
+    if model is not None and (not isinstance(model, str) or not model):
+        raise ProfileError("model must be a non-empty path when provided")
+    model_path = (path.parent / model).resolve() if model is not None else None
     return profile, model_path
 
 
@@ -186,26 +173,24 @@ def validate(profile_path: Path, policy_path: Path) -> dict[str, Any]:
     profile_has_gripper = bool(profile.get("gripper_joints"))
     if profile_has_gripper != has_gripper_limit:
         raise ProfileError("safety policy gripper_limit must match profile gripper_joints")
-    return {
+    result = {
         "robot_id": profile["robot_id"],
         "hardware_adapter": profile["hardware_adapter"],
-        "model": str(model_path),
         "controlled_joint_count": len(expected),
         "gripper": profile_has_gripper,
         "capabilities": profile["capabilities"],
-        "simulation_control": profile.get("simulation_control", {
-            "position_kp_nm_per_rad": 70.0,
-            "position_kd_nm_s_per_rad": 2.5,
-        }),
         "safety_policy": str(policy_path.resolve()),
         "motion_enabled": motion_enabled,
         "emergency_stop_active": emergency_stop_active,
     }
+    if model_path is not None:
+        result["model"] = str(model_path)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="asteroid-profile",
-        description="Check that a MuJoCo robot profile and Safety policy agree")
+        description="Check that a robot profile and Safety policy agree")
     parser.add_argument("validate", choices=["validate"])
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--safety-policy", type=Path, required=True)

@@ -75,3 +75,31 @@ def test_action_command_preserves_argument_json(
         "vla-0001",
         arguments,
     ]
+
+
+def test_uses_robot_scoped_ssh_identity_and_pinned_known_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wrapper = _load_wrapper()
+    monkeypatch.setenv("ASTEROID_QNX_HOST", "root@192.0.2.10")
+    monkeypatch.setenv("ASTEROID_QNX_SSH_IDENTITY", "/tmp/robot/id_ed25519")
+    monkeypatch.setenv("ASTEROID_QNX_KNOWN_HOSTS", "/tmp/robot/known_hosts")
+    monkeypatch.setenv("ASTEROID_QNX_SSH_PORT", "2222")
+    monkeypatch.setattr(
+        wrapper.sys, "argv", ["asteroid-qnx-ssh", "actions"]
+    )
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        wrapper.subprocess,
+        "run",
+        lambda command, check: (
+            commands.append(command) or SimpleNamespace(returncode=0)
+        ),
+    )
+
+    assert wrapper.main() == 0
+    command = commands[0]
+    assert command[command.index("-p") + 1] == "2222"
+    assert command[command.index("-i") + 1] == "/tmp/robot/id_ed25519"
+    assert "UserKnownHostsFile=/tmp/robot/known_hosts" in command
+    assert "StrictHostKeyChecking=yes" in command

@@ -1,4 +1,4 @@
-#include "asteroid/hardware/mujoco_tcp_adapter.hpp"
+#include "mujoco_tcp_adapter.hpp"
 #include "asteroid/hardware/qnx_payloads.hpp"
 
 #include <arpa/inet.h>

@@ -5,6 +5,181 @@ deployment into an isolated QNX SDP image workspace, and manages named QEMU
 guests. It uses the installed QNX SDP 8.0 `mkqnximage` utility. It does not
 modify the SDK's existing `images/qemu` workspace or image.
 
+## Installable Ubuntu reference runtime
+
+The x86_64 Debian package installs the CLI and a prebuilt QNX/QEMU virtual
+reference image. End users do not need QNX SDP to run the bundled reference
+runtime. The host must provide working KVM access (`/dev/kvm` readable and
+writable by the user); QNX's SSH service crashes under software emulation.
+`asteroid setup` reports whether KVM is available, and `asteroid start` stops
+with guidance if it is not. On Ubuntu, add the user to the `kvm` group and log
+out and back in if needed:
+
+```sh
+sudo apt install ./asteroid_<version>_amd64.deb
+asteroid start
+asteroid ai configure  # optional
+```
+
+For example, if needed, run `sudo usermod -aG kvm "$USER"` before logging out
+and back in.
+
+`asteroid start` creates a private per-user workspace under
+`~/.local/share/asteroid/robots/asteroid-dev/`, makes a writable VM overlay,
+and provisions a unique SSH key and QNX host key through the local QEMU serial
+console. The package image contains no shared SSH identity. `asteroid ai
+configure` stores the Gemini key in the host credential manager; it is not
+copied into the QNX guest. The reference profile has no humanoid physics and
+does not control physical hardware.
+
+The release package is built by a maintainer with authorized QNX SDP 8.0
+redistribution rights:
+
+```sh
+source "$HOME/qnx800/qnxsdp-env.sh"
+ASTEROID_QNX_REDISTRIBUTION_AUTHORIZED=yes tools/scripts/build-deb.sh
+```
+
+The builder creates a clean `--ssh-ident=none --sshd-pregen=no` image and
+refuses to package local SSH identities or pre-generated host keys. The QNX SDK and license keys are not included in the end-user package.
+Advanced image rebuilds/customizations require both an Asteroid source checkout
+and a separately installed QNX SDP.
+
+## Developer checkout workflow
+
+The commands below are for working from the Asteroid repository and building
+custom QNX images with the local SDK.
+
+## No-MuJoCo reference session
+
+This is the shortest path from a fresh supported Ubuntu host to Asteroid's
+interactive virtual-reference CLI.
+
+### 1. Install host tools and QNX
+
+Install CMake, Ninja, QEMU, OpenSSH, and `uv` if not already present. On Ubuntu,
+the system packages are:
+
+```sh
+sudo apt update
+sudo apt install -y cmake ninja-build qemu-system-x86 qemu-utils openssh-client
+```
+
+Install `uv` using its official installation instructions if the command is
+missing. Install and license QNX SDP 8.0 for x86_64 separately; QNX is not
+bundled with Asteroid and cannot be installed by these commands.
+
+### 2. Install Asteroid's host CLI and check prerequisites
+
+Run these commands from the Asteroid repository root:
+
+```sh
+source "$HOME/qnx800/qnxsdp-env.sh"
+uv sync --project tools/asteroid-cli --group dev
+```
+
+Check the setup before starting:
+
+```sh
+uv run --project tools/asteroid-cli asteroid setup
+```
+
+The check requires CMake, Ninja, QEMU (`qemu-system-x86_64` and `qemu-img`),
+OpenSSH, `uv`, and an initialized QNX 8.0 environment. QEMU networking must be
+configured as required by the installed SDK.
+
+### 3. Configure Gemini (optional)
+
+To use natural-language `ask` commands, configure the Gemini credential on the
+host. This opens the setup window; enter the key there, not in the shell:
+
+```sh
+uv run --project tools/asteroid-cli asteroid ai configure
+uv run --project tools/asteroid-cli asteroid ai status
+```
+
+The status command reports whether a key is configured; it does not display
+the key. The credential stays in the host OS credential manager and is not
+copied into the QNX image. Direct CLI actions work without a Gemini key.
+
+### 4. Start and use Asteroid
+
+Start the reference system:
+
+```sh
+uv run --project tools/asteroid-cli asteroid start
+```
+
+On first run, Asteroid generates a development SSH key, builds the QNX image,
+boots it in QEMU, starts the Hardware/Safety/action services, and opens the
+interactive CLI. Later runs reuse the generated workspace and image. Keep the
+ignored directory `build/asteroid/robots/asteroid-dev/` private; it contains
+the generated SSH private key and VM state.
+
+At the `asteroid>` prompt, try:
+
+```text
+help
+actions
+status
+wave
+open
+close
+ask wave once
+quit
+```
+
+`ask` requires a configured Gemini key and internet access. `quit` stops the
+Asteroid services and QEMU guest started by this session.
+
+This QNX guest uses `asteroid.virtual.reference`, not MuJoCo or a physical
+hardware adapter. It accepts Safety-approved commands and updates its joint
+and single gripper state immediately; it has no physics, walking, balance,
+on-robot microphone or speaker, or physical actuators. The profile includes
+two-leg and two-arm reference joint names, but only one gripper is currently
+commandable. It is an integration/test fixture, not a complete humanoid
+runtime or hardware qualification.
+
+### Optional: voice input on the host
+
+Voice capture requires a host microphone and PortAudio. Voice output uses
+locally installed eSpeak NG; Gemini ER returns text, not generated speech.
+Install the optional host dependencies and configure Gemini:
+
+```sh
+sudo apt install -y libportaudio2 espeak-ng
+uv sync --project tools/asteroid-cli --group dev --extra voice
+uv run --project tools/asteroid-cli asteroid ai configure
+```
+
+Start Asteroid as in step 4, then type `listen` at the prompt. Press Enter to
+begin recording and Enter again to finish (up to 30 seconds). This records
+from the **host** microphone, sends the audio to Gemini Live, then speaks a
+short confirmation through the host's speakers. It is not the robot's
+microphone/speaker stack. If voice is unavailable, use text `ask` or the
+direct `wave`, `open`, and `close` commands.
+
+QNX SDP is licensed and is not included in the repository or a public Asteroid
+package. Developers must install an authorized local QNX SDP 8.0 and QEMU
+environment. Asteroid builds and stages its own QNX guest image from that SDK.
+
+### Stop or inspect a session
+
+Normally `quit` stops the services and guest automatically. To stop the named
+guest manually from another terminal, source the QNX environment in that
+terminal first:
+
+```sh
+source "$HOME/qnx800/qnxsdp-env.sh"
+uv run --project tools/asteroid-cli asteroid robot stop asteroid-dev
+```
+
+To inspect QEMU's serial log after a failed or completed run:
+
+```sh
+uv run --project tools/asteroid-cli asteroid robot logs asteroid-dev
+```
+
 ## Host requirements
 
 - Ubuntu with CMake, Ninja, QEMU (`qemu-system-x86_64`, `qemu-img`), OpenSSH,
@@ -23,12 +198,14 @@ uv sync --project tools/asteroid-cli --group dev
 uv run --project tools/asteroid-cli asteroid setup
 ```
 
-Create a robot profile and its matching Safety policy, then build the image:
+To use the separate MuJoCo integration fixture instead, create a robot from
+the test fixture's profile and matching Safety policy, then build its isolated
+QNX/QEMU image:
 
 ```sh
 uv run --project tools/asteroid-cli asteroid robot create h1-dev \
-  --profile simulation/asteroidbot/robot_profile.json \
-  --safety-policy simulation/asteroidbot/safety_policy.conf \
+  --profile testing/mujoco/asteroidbot/robot_profile.json \
+  --safety-policy testing/mujoco/asteroidbot/safety_policy.conf \
   --ssh-public-key "$HOME/.ssh/id_ed25519.pub"
 uv run --project tools/asteroid-cli asteroid image build --robot h1-dev
 ```
@@ -39,6 +216,12 @@ cross-compiles the QNX targets, stages the install tree, and creates a QNX
 QEMU disk image containing `/data/asteroid` and `/etc/asteroid`. The image
 metadata records the source revision, target, robot ID, and profile ID. SDK
 image inputs, generated images, and private SSH keys are not committed.
+Existing ignored robot configurations that still reference the former
+`simulation/asteroidbot/` paths resolve to the moved fixture files without
+rewriting the saved configuration.
+The image build enables the optional MuJoCo test adapter and includes the
+test-only H1 profile and policy. It does not include MuJoCo, its host-side
+bridge, or the observation service.
 
 Boot and inspect the guest:
 
@@ -62,8 +245,9 @@ An optional root guardian prototype and QNX crash/shutdown smoke test are
 packaged and passed in the isolated QNX 8.0 x86_64 QEMU guest. It covers
 Supervisor crash cleanup, heartbeat-timeout cleanup for a stopped Supervisor,
 and graceful shutdown. This validates process-group behavior, not physical
-safety. The image still does not auto-start services; QNX boot integration and
-CLI start/stop controls remain pending. See the
+safety. The image still does not auto-start services. The interactive control
+command starts the platform services for its session; boot-time service
+integration remains pending. See the
 [Supervisor configuration interface](../interfaces/supervisor-platform-config-v1.md).
 
 The built-in action CLI and action services cross-build with the QNX SDP 8.0
@@ -71,6 +255,38 @@ toolchain. The H1 QEMU runtime exposed wave and gripper in the action catalog,
 rejected wave under the default E-stop policy, and completed a bounded gripper
 action under a temporary simulation-only policy. The image does not auto-start
 services, and these checks do not validate physical hardware.
+
+## Separate H1 simulator and Asteroid processes
+
+Boot QNX, then start the test fixture in the first terminal:
+
+```sh
+uv run --project tools/asteroid-cli asteroid robot boot h1-dev
+uv run --project tools/asteroid-cli asteroid test mujoco h1-dev
+```
+
+`asteroid test mujoco` launches the MuJoCo viewer/bridge and host observation
+service as separate processes, and remains in the foreground to manage their
+lifecycle. In a second terminal, connect the CLI to the QNX guest and the
+already-running test bridge:
+
+```sh
+uv run --project tools/asteroid-cli asteroid robot control h1-dev --simulation-motion
+```
+
+Use `help` for the supported commands. Direct `wave`, `open`, `close`, and
+`gripper` commands dispatch bounded Asteroid actions and print QNX goal progress
+while the separate MuJoCo viewer displays simulated movement. The `ask`
+command uses the configured Gemini provider and observation service.
+Gemini credentials must already be configured on the host. The control command
+does not launch or stop MuJoCo or its observation service.
+
+Motion is disabled by default. `--simulation-motion` creates a temporary
+permissive policy only for this H1 QEMU guest; the checked-in policy and image
+remain fail-closed. Never use this option with physical hardware. Quit the
+control session to stop its QNX services, and press Ctrl-C in the test terminal
+to stop the simulator and observation service. Stop QEMU separately with
+`asteroid robot stop h1-dev`. Live Gemini inference remains unverified.
 
 QEMU serial-console output is available with:
 

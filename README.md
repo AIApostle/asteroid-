@@ -1,20 +1,26 @@
 # Asteroid
 
-Asteroid is a humanoid robotics operating platform above QNX. It bridges
+Asteroid is the integrated humanoid platform built on QNX: the licensed QNX
+base OS runs Asteroid's runtime, hardware abstraction, Safety, actions, and
+host-side developer CLI. QNX remains the underlying operating system; Asteroid
+provides the robotics platform above it. It bridges
 supported robot hardware and model providers through Asteroid-owned,
 profile-aware actions and deterministic Safety. It is not an agent framework,
 skills system, or action marketplace. See the [product requirements](PRD.md),
-[technical contract](TECH.md), and [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md).
+[technical contract](TECH.md), [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md),
+and [Decision 0010](docs/decisions/0010-separate-mujoco-test-fixture.md) for
+the test-fixture boundary.
 
 ## Current implementation
 
-The repository contains a QNX Supervisor, Hardware and Safety services, a
-MuJoCo H1 simulator bridge, Gemini Robotics ER 2 Streaming host integration,
-and a first profile-restricted built-in action API. The action binaries
-cross-build for QNX. QEMU verified the action catalog, fail-closed E-stop
-rejection, and bounded gripper execution under a temporary simulation-only
-policy. The default H1 Safety policy remains fail-closed. No physical humanoid
-adapter, walking, balance, or production-ready autonomy is claimed.
+The repository contains QNX platform services, the Asteroid host CLI, Gemini
+Robotics ER 2 Streaming integration, and a profile-restricted built-in action
+API. MuJoCo models and host bridge live separately under `testing/mujoco/`;
+they are started through a test command and are not part of the Asteroid runtime
+or default QNX build. `asteroid start` runs a no-MuJoCo, virtual QNX reference
+profile; optional CLI voice uses the host microphone and local TTS. The default
+H1 Safety policy remains fail-closed. No physical humanoid adapter, walking,
+balance, robot-mounted audio, or production-ready autonomy is claimed.
 
 ## Build on Ubuntu
 
@@ -40,35 +46,38 @@ default installation described by `TECH.md` is `~/qnx800`:
 source ~/qnx800/qnxsdp-env.sh
 cmake --preset qnx-x86_64-debug
 cmake --build --preset qnx-x86_64-debug
-tools/scripts/stage-qnx-deployment.sh \
-  build/qnx-x86_64-debug /tmp/asteroid-qnx-deployment
-tar -C /tmp/asteroid-qnx-deployment \
-  -czf /tmp/asteroid-qnx-deployment.tar.gz .
+```
+
+The plain QNX build includes Asteroid's virtual-reference Hardware Service but
+omits the MuJoCo-only test adapter. QEMU test-image builds enable that adapter
+only for the H1 fixture; the host simulator and its model assets are never
+staged into the QNX image. To stage an H1 test image manually, enable the
+adapter and pass its profile and Safety policy:
+
+```sh
+cmake --preset qnx-x86_64-debug \
+  -DASTEROID_ENABLE_MUJOCO_TEST_ADAPTER=ON
+cmake --build --preset qnx-x86_64-debug
+tools/scripts/stage-qnx-deployment.sh build/qnx-x86_64-debug \
+  /tmp/asteroid-qnx-test \
+  testing/mujoco/asteroidbot/robot_profile.json \
+  testing/mujoco/asteroidbot/safety_policy.conf
+tar -C /tmp/asteroid-qnx-test -czf /tmp/asteroid-qnx-test.tar.gz .
 ```
 
 The staging script creates the QNX filesystem tree under
-`/tmp/asteroid-qnx-deployment`, including `/data/asteroid/bin`, the
-profile-matched action services, and `/etc/asteroid` configuration. Transfer that tree to the
-QNX guest and extract it at `/` as root. Launch credentialed services from
+`/tmp/asteroid-qnx-test`, including `/data/asteroid/bin`, the test-profile
+services, and `/etc/asteroid` configuration. Transfer that tree to the QNX
+guest and extract it at `/` as root. Launch credentialed services from
 `/data/asteroid/bin`; the configured non-root identities need searchable
 parent directories to execute their binaries.
 
-The staging script uses the H1 profile and Safety policy by default. To stage
-another validated robot configuration, pass both files after the staging
-directory:
-
-```sh
-tools/scripts/stage-qnx-deployment.sh build/qnx-x86_64-debug \
-  /tmp/asteroid-qnx-custom simulation/robot/robot_profile.json \
-  simulation/robot/safety_policy.conf
-```
-
 The selected pair is checked by `asteroid-profile validate` before packaging
-and replaces the default files under `/etc/asteroid`.
+and replaces the selected test profile files under `/etc/asteroid`.
 
 ```sh
-# On QNX, after transferring the staged files to /data/home/root:
-tar -xzf /data/home/root/asteroid-qnx-deployment.tar.gz -C /
+# On QNX, after transferring the test deployment to /data/home/root:
+tar -xzf /data/home/root/asteroid-qnx-test.tar.gz -C /
 chown -R root:root /data/asteroid /etc/asteroid
 chmod 755 /data/asteroid /data/asteroid/bin
 chmod 644 /etc/asteroid/identities.conf /etc/asteroid/safety_policy.conf
@@ -99,9 +108,11 @@ it does not embed a developer-specific SDK path. The local-name decision and
 its security limit are recorded in
 [`docs/decisions/0001-qnx-local-service-naming.md`](docs/decisions/0001-qnx-local-service-naming.md).
 
-## QNX hardware service and simulator connection
+## QNX hardware service and simulator test adapter
 
-Start the MuJoCo TCP bridge on the Ubuntu host as described below. The staged
+These instructions apply only to the QEMU test image built with
+`ASTEROID_ENABLE_MUJOCO_TEST_ADAPTER=ON`. Start `asteroid test mujoco <robot-id>`
+on the Ubuntu host before starting the QNX Hardware Service. The staged test
 deployment includes `identities.conf` and `safety_policy.conf` in `/etc/asteroid`.
 The identity policy must remain root-owned and not writable by group or others:
 
@@ -124,19 +135,19 @@ cd /data/asteroid/bin
 `--profile` selects the target-side backend through `hardware_adapter.id` in
 the robot profile. The service rejects duplicate JSON keys, unsupported profile
 schema or adapter interface versions, and unknown adapter IDs. `mujoco.tcp@1`
-is currently the only QNX implementation; physical adapter IDs will be added
-as their drivers are implemented.
+is currently the only implemented QNX adapter and is test-only; physical
+hardware adapter IDs and drivers are not implemented.
 
 The QEMU development manager identity can use `asteroid_hardware_probe` to verify
 capabilities, joint feedback, and gripper state. Use `status` and `stop` in the
 Supervisor shell for service management. The hardware service contract is in
 [`docs/interfaces/hardware-qnx-ipc-v1.md`](docs/interfaces/hardware-qnx-ipc-v1.md).
 
-For host-side inspection of the same bridge and C++ hardware adapter, build and
-run the simulator probe while MuJoCo is serving the selected profile:
+For test-only host inspection of the simulator protocol, explicitly enable the
+MuJoCo adapter before building its probe:
 
 ```sh
-cmake --preset host-debug
+cmake --preset host-debug -DASTEROID_ENABLE_MUJOCO_TEST_ADAPTER=ON
 cmake --build --preset host-debug --target asteroid_simulator_probe
 ./build/host-debug/asteroid_simulator_probe 127.0.0.1 7777
 ```
@@ -162,8 +173,8 @@ The deterministic motion validator is in
 `services/safety/include/asteroid/safety/motion_validator.hpp`. It checks a
 trusted authorization context, emergency-stop and enabled state, request and
 feedback age, joint ordering, position bounds, velocity, and acceleration.
-The QNX service is named `asteroid-safety`; it loads
-`simulation/asteroidbot/safety_policy.conf`, checks the caller's `motion.request`
+The QNX service is named `asteroid-safety`; it loads the selected robot's
+`/etc/asteroid/safety_policy.conf`, checks the caller's `motion.request`
 grant, and reads state through `asteroid-hardware`. Start it under its trusted
 `asteroid.safety` identity:
 
@@ -198,11 +209,12 @@ Caller grants and process identities are documented in
 
 ## Built-in humanoid action API
 
-Decision 0009 defines the platform-owned action model. The first QNX action
-services are restricted to the reference H1 MuJoCo profile:
-wave and bounded gripper opening. They accept only high-level arguments and
-route every motion request through Safety. The sample Safety policy remains
-disabled, and the actions are not physical-hardware support.
+Decision 0009 defines the platform-owned action model. The current QNX action
+services expose wave and bounded gripper opening for the H1 MuJoCo and
+Asteroid virtual-reference profiles. They accept only high-level arguments and
+route every motion request through Safety. The checked-in Safety policies
+remain fail-closed; temporary permissive policies are only for QEMU reference
+tests, not physical hardware support.
 
 The QNX CLI exposes the active profile-compatible catalog and action goal
 status. After adding the action services to `/etc/asteroid/services.conf`, use
@@ -215,6 +227,31 @@ asteroid robot actions <virtual-robot-id>
 See the [built-in action interface](docs/interfaces/humanoid-action-api-v1.md)
 for service configuration, argument bounds, and the current QNX/QEMU validation
 results.
+
+For an interactive H1 test, first boot QNX and run the test fixture in one
+terminal:
+
+```sh
+uv run --project tools/asteroid-cli asteroid robot boot h1-dev
+uv run --project tools/asteroid-cli asteroid test mujoco h1-dev
+```
+
+In a second terminal, connect Asteroid's CLI to the running QNX services:
+
+```sh
+uv run --project tools/asteroid-cli asteroid robot control h1-dev --simulation-motion
+```
+
+`asteroid test mujoco` starts the host MuJoCo bridge and observation service as
+separate test processes. `asteroid robot control` does not start or stop them;
+it connects to the already-running bridge, starts the Asteroid QNX services,
+and shows action progress. At the `asteroid>` prompt, use `help`, `actions`,
+`status`, `wave [1-3]`, `open`, `close`, `gripper <meters> [duration_ms]`, or
+`ask <instruction>`. Gemini requires an already configured host credential.
+`--simulation-motion` only enables a temporary permissive policy for this H1
+QEMU test guest; it must never be used on physical hardware. Press Ctrl-C in
+the first terminal to stop the test processes. See the
+[virtual robot workflow](docs/development/virtual-robot.md).
 
 ## Replaceable model providers
 
@@ -272,9 +309,9 @@ goal after reviewing provider output:
 
 ```sh
 ./tools/asteroid_task_broker.py ./task-request.json --profile unitree.h1.reference \
-  --profile-config simulation/asteroidbot/robot_profile.json
+  --profile-config testing/mujoco/asteroidbot/robot_profile.json
 ./tools/asteroid_task_broker.py ./task-request.json --profile unitree.h1.reference \
-  --profile-config simulation/asteroidbot/robot_profile.json --dispatch
+  --profile-config testing/mujoco/asteroidbot/robot_profile.json --dispatch
 ```
 
 The broker needs `asteroid_actionctl` to reach the target QNX action services.
@@ -285,7 +322,7 @@ included device wrapper:
 export ASTEROID_QNX_HOST=root@192.0.2.10
 ./tools/asteroid_task_broker.py ./task-request.json \
   --profile unitree.h1.reference \
-  --profile-config simulation/asteroidbot/robot_profile.json \
+  --profile-config testing/mujoco/asteroidbot/robot_profile.json \
   --actionctl ./tools/asteroid-qnx-ssh --dispatch
 ```
 
@@ -317,8 +354,7 @@ shape, and safety boundary are in the
 The host credential is saved, but live inference has not been verified because
 the setup window's connection test failed; its key-redacted diagnostic is
 needed to identify the cause. The setup window is a host-side credential
-onboarding step, not a bundled desktop installer; QNX SDP/QEMU redistribution
-and an end-user platform installer remain separate packaging work.
+onboarding step.
 
 The provider returns a structured action ID and arguments. Asteroid checks
 them against the active profile's built-in catalog and rejects actuator-level
@@ -338,24 +374,41 @@ bridge:
 
 ```sh
 ./tools/asteroid-profile validate \
-  --profile simulation/asteroidbot/robot_profile.json \
-  --safety-policy simulation/asteroidbot/safety_policy.conf
+  --profile testing/mujoco/asteroidbot/robot_profile.json \
+  --safety-policy testing/mujoco/asteroidbot/safety_policy.conf
 ```
 
-The command checks the profile schema, capability declarations, model file,
-joint list, per-joint Safety limits, optional gripper declaration, simulation
-controller gains, and fail-safe settings. MuJoCo still validates that named
-joints and actuators exist when the bridge loads the model. Simulation gains
-do not configure a physical robot. Physical adapters require their own
-hardware-level validation; this command does not certify them.
+The command checks the platform profile schema, capability declarations,
+joint list, per-joint Safety limits, optional gripper declaration, and
+fail-safe settings. It is hardware-adapter independent; the MuJoCo fixture
+validates its own model-specific settings when it loads the model. Physical
+adapters require their own hardware-level validation; this command does not
+certify them.
 
-## Platform image provisioning
+## Ubuntu installer and platform image provisioning
 
-The host CLI can build an isolated QNX/QEMU image using an installed, licensed
-QNX SDP. QEMU is a development/test target, not a dependency installed on the
-physical robot. A consumer installer and QNX redistribution workflow are not
-implemented; supported robot vendors must supply the licensed OS image and
-hardware-specific BSP. See the [virtual robot workflow](docs/development/virtual-robot.md).
+The Ubuntu x86_64 Debian package contains the Asteroid host CLI and a prebuilt
+QNX/QEMU virtual reference image. End users do not need the QNX SDK to start
+that reference runtime:
+
+```sh
+sudo apt install ./asteroid_<version>_amd64.deb
+asteroid start
+asteroid ai configure  # optional
+```
+
+The packaged QNX runtime requires hardware virtualization with readable and
+writable `/dev/kvm`. Run `asteroid setup` to check availability. If your account
+lacks access, add it to the `kvm` group (`sudo usermod -aG kvm "$USER"`) and log
+out and back in before starting Asteroid.
+
+The package builder is `tools/scripts/build-deb.sh`. It requires an installed
+QNX SDP 8.0, an initialized QNX environment, and explicit QNX redistribution
+authorization; it refuses to include local SSH identities or pre-generated
+guest host keys. The SDK and license keys are not installed on end-user
+machines. QEMU remains a virtual development/test target, not the OS image for
+a physical robot; hardware vendors still need a supported BSP and hardware
+qualification. See the [virtual robot workflow](docs/development/virtual-robot.md).
 
 Run the host-side contract check with:
 
@@ -363,104 +416,23 @@ Run the host-side contract check with:
 ctest --test-dir build/host-debug --output-on-failure
 ```
 
-## Simulation prototype
+## Separate MuJoCo test fixture
 
-The MuJoCo prototype lives under `simulation/asteroidbot`. The primary model
-is the Menagerie Unitree H1 with a left-hand gripper and an obstacle course.
-Its model and viewer are host-side; a versioned TCP bridge exposes the H1
-humanoid's capabilities and state to QNX. The QNX adapter is
-`services/hardware/src/mujoco_tcp_adapter.cpp` and the diagnostic client is
-`asteroid_simulator_probe`.
+MuJoCo is a development fixture, not an Asteroid runtime component. Its models,
+bridge, observation service, and test-only QNX adapter source are isolated in
+[`testing/mujoco/`](testing/mujoco/). The default Asteroid build omits the simulator adapter and the
+MuJoCo-specific QNX hardware service. It includes the separate virtual
+reference hardware service. The QNX/QEMU image builder enables the MuJoCo
+adapter only for the H1 test image.
 
-Start the host bridge from the simulation project directory to open the
-interactive MuJoCo viewer:
+For the complete workflow, build and boot the H1 QNX image, then start the
+fixture in a separate terminal with `asteroid test mujoco h1-dev`. Connect the
+Asteroid CLI from another terminal using
+`asteroid robot control h1-dev --simulation-motion`. The control CLI connects
+to the already-running test bridge; it does not launch or stop MuJoCo. The
+test command owns the simulator and observation-service lifecycle.
 
-```sh
-cd simulation/asteroidbot
-uv run --locked python -m simulation.main --listen-host 0.0.0.0 --port 7777
-```
-
-Add `--headless` only when a visible viewer is not needed.
-
-Start the loopback Observation Service in another shell to capture a rendered
-scene image and fresh joint/gripper state from that same bridge:
-
-```sh
-tools/asteroid-observe --bridge-host 127.0.0.1 --bridge-port 7777 --port 7780
-```
-
-Then pass its endpoint to the task broker. The broker checks the reported robot
-profile and source timestamp, and refuses dispatch if the feedback or captured
-observation is older than its configured age limit:
-
-```sh
-./tools/asteroid_task_broker.py ./task-request.json \
-  --profile unitree.h1.reference \
-  --profile-config simulation/asteroidbot/robot_profile.json \
-  --observation-url http://127.0.0.1:7780/v1/observation --dispatch
-```
-
-For a multi-step task, add `--closed-loop`. After each action completes, the
-broker fetches a new scene observation and asks the provider for the next action
-or an explicit completion decision. The loop stops after 8 actions by default;
-set `--max-actions` from 1 to 32 to change the bound. Combine with
-`--actionctl ./tools/asteroid-qnx-ssh` and `ASTEROID_QNX_HOST` when the action
-services are running in a QNX guest.
-
-Observation HTTP binds to loopback because this development service has no
-authentication or TLS. For headless rendering, configure MuJoCo's OpenGL
-backend for the host (for example, `MUJOCO_GL=egl` when EGL is available).
-
-With the QNX QEMU guest running, run this from its shell (use the host address
-reachable from your QEMU network setup):
-
-```sh
-./asteroid_simulator_probe <bridge-host> 7777
-```
-
-The bridge returns the model's declared capabilities, including `motion.request@1`,
-19 named actuated joint states in radians, and left-hand gripper opening in meters.
-The reference model has no force sensor, so gripper effort is explicitly reported as unmeasured. The
-motion requests pass through the QNX-hosted Safety Service before command
-transport to the simulator. The wire contract is documented in
-[`docs/interfaces/simulator-wire-v1.md`](docs/interfaces/simulator-wire-v1.md).
-
-The active H1 profile is `simulation/asteroidbot/robot_profile.json`. The
-profile declares `hardware_adapter.id` and interface version; profile
-validation includes this backend selection in its output. The QNX Hardware
-Service reads the same profile at startup. The bridge accepts
-`--profile <path>` for another profile using the same versioned capability and
-joint contracts; controlled joints are limited to the 20 slots in the current
-QNX payload. Gripper feedback and commands are optional and must be declared by
-the profile. The Safety Service must use matching joint limits for the selected
-robot profile.
-
-The repository also includes a six-axis manipulator profile and matching
-fail-closed Safety policy. To open its model in the viewer and serve its state:
-
-```sh
-cd simulation/asteroidbot
-uv run --locked python -m simulation.main \
-  --profile robot_profile.arm6dof.json --listen-host 0.0.0.0 --port 7777
-```
-
-Use `../../tools/asteroid-observe --profile robot_profile.arm6dof.json`
-for camera/state capture. From the repository root, stage its QNX configuration
-with:
-
-```sh
-tools/scripts/stage-qnx-deployment.sh build/qnx-x86_64-debug \
-  /tmp/asteroid-qnx-arm6dof simulation/asteroidbot/robot_profile.arm6dof.json \
-  simulation/asteroidbot/safety_policy.arm6dof.conf
-```
-
-The arm model/profile is retained as a development fixture only. Asteroid's
-current product scope and action catalog target humanoids; the arm profile is
-not a supported runtime configuration.
-
-Run the host protocol and MuJoCo adapter integration checks with:
-
-```sh
-cd simulation/asteroidbot
-./.venv/bin/python -m unittest discover -s ../../tests/python -v
-```
+The test fixture is not installed on a physical robot and its permissive
+simulation policy must never be used on hardware. See the
+[virtual robot workflow](docs/development/virtual-robot.md) and the
+[simulator wire contract](docs/interfaces/simulator-wire-v1.md).

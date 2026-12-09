@@ -23,8 +23,9 @@ Validation results are data in an `ok` envelope, so a rejected request is a
 valid service response. Transport or hardware feedback failures use an IPC
 error status instead.
 
-The service loads a policy file and robot profile at startup. The reference format is
-`simulation/asteroidbot/safety_policy.conf`: `schema_version`, maximum request
+The service loads a policy file and robot profile at startup. The H1 test
+fixture's policy is
+`testing/mujoco/asteroidbot/safety_policy.conf`: `schema_version`, maximum request
 and feedback ages in nanoseconds, `robot_enabled`, `emergency_stop_active`,
 and one `joint_limit=name,min,max,max_velocity,max_acceleration` entry for
 each controlled joint in the robot's active profile (1–20 entries). Joint

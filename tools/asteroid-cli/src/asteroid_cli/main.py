@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
+import math
 import os
 import re
+import select
+import shlex
 import shutil
+import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -22,11 +31,24 @@ from .ai_config import (
 )
 from .setup_gui import run_setup_gui
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(os.environ.get("ASTEROID_ROOT", Path(__file__).resolve().parents[4]))
+PACKAGE_MODE = os.environ.get("ASTEROID_PACKAGE_MODE") == "1"
 BUILD_ROOT = ROOT / "build"
-ROBOT_ROOT = BUILD_ROOT / "asteroid" / "robots"
-DEFAULT_PROFILE = ROOT / "simulation/asteroidbot/robot_profile.json"
-DEFAULT_SAFETY_POLICY = ROOT / "simulation/asteroidbot/safety_policy.conf"
+ROBOT_ROOT = (
+    Path(
+        os.environ.get(
+            "ASTEROID_STATE_DIR",
+            Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+            / "asteroid",
+        )
+    )
+    / "robots"
+    if PACKAGE_MODE
+    else BUILD_ROOT / "asteroid" / "robots"
+)
+DEFAULT_PROFILE = ROOT / "profiles/virtual-humanoid/robot_profile.json"
+DEFAULT_SAFETY_POLICY = ROOT / "profiles/virtual-humanoid/safety_policy.conf"
+PACKAGED_RUNTIME = ROOT / "runtime/qnx-reference"
 ROBOT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 
 app = typer.Typer(
@@ -37,9 +59,11 @@ app = typer.Typer(
 robot_app = typer.Typer(no_args_is_help=True)
 image_app = typer.Typer(no_args_is_help=True)
 ai_app = typer.Typer(no_args_is_help=True)
+test_app = typer.Typer(no_args_is_help=True)
 app.add_typer(robot_app, name="robot")
 app.add_typer(image_app, name="image")
 app.add_typer(ai_app, name="ai")
+app.add_typer(test_app, name="test")
 
 
 @dataclass(frozen=True)
@@ -92,6 +116,7 @@ def _run(
     cwd: Path = ROOT,
     env: dict[str, str] | None = None,
     capture_output: bool = False,
+    stdin: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -101,6 +126,7 @@ def _run(
             check=False,
             text=True,
             capture_output=capture_output,
+            stdin=stdin,
         )
     except FileNotFoundError as error:
         raise CommandError(f"Required command not found: {args[0]}") from error
@@ -167,10 +193,23 @@ def _read_robot_config(robot_id: str) -> tuple[RobotConfig, Path, Path]:
     config_path = workspace / "robot.json"
     try:
         raw = _strict_json_object(config_path)
+        legacy_fixture = (ROOT / "simulation/asteroidbot").resolve()
+        current_fixture = ROOT / "testing/mujoco/asteroidbot"
+
+        def relocated_fixture_path(configured: Path) -> Path:
+            if configured.is_file():
+                return configured
+            try:
+                relative = configured.resolve().relative_to(legacy_fixture)
+            except ValueError:
+                return configured
+            relocated = current_fixture / relative
+            return relocated if relocated.is_file() else configured
+
         config = RobotConfig(
             robot_id=robot_id,
-            profile=Path(raw["profile"]),
-            safety_policy=Path(raw["safety_policy"]),
+            profile=relocated_fixture_path(Path(raw["profile"])),
+            safety_policy=relocated_fixture_path(Path(raw["safety_policy"])),
             ssh_public_key=Path(raw["ssh_public_key"]),
             profile_id=raw["robot_profile_id"],
         )
@@ -207,8 +246,24 @@ def _validate_profile_pair(profile: Path, safety_policy: Path) -> None:
     )
 
 
-def _build_preset(preset: str) -> None:
-    _run(["cmake", "--preset", preset])
+def _profile_adapter_id(profile_path: Path) -> str:
+    profile = _strict_json_object(profile_path)
+    adapter = profile.get("hardware_adapter")
+    adapter_id = adapter.get("id") if isinstance(adapter, dict) else None
+    if not isinstance(adapter_id, str):
+        raise CommandError(f"Robot profile has no hardware adapter ID: {profile_path}")
+    return adapter_id
+
+
+def _build_preset(preset: str, *, mujoco_test_adapter: bool = False) -> None:
+    _run(
+        [
+            "cmake",
+            "--preset",
+            preset,
+            f"-DASTEROID_ENABLE_MUJOCO_TEST_ADAPTER={'ON' if mujoco_test_adapter else 'OFF'}",
+        ]
+    )
     _run(["cmake", "--build", "--preset", preset])
 
 
@@ -283,14 +338,17 @@ def _generate_platform_metadata(config: RobotConfig, workspace: Path) -> Path:
     return path
 
 
-def _image_build(robot_id: str) -> Path:
+def _image_build(robot_id: str, *, release_template: bool = False) -> Path:
     config, workspace, image_workspace = _read_robot_config(robot_id)
     env, mkqnximage = _require_qnx_environment()
-    if not config.ssh_public_key.is_file():
+    if not release_template and not config.ssh_public_key.is_file():
         raise CommandError(f"SSH public key does not exist: {config.ssh_public_key}")
 
     image_workspace.mkdir(parents=True, exist_ok=True)
-    _build_preset("qnx-x86_64-debug-ninja")
+    _build_preset(
+        "qnx-x86_64-debug-ninja",
+        mujoco_test_adapter=_profile_adapter_id(config.profile) == "mujoco.tcp",
+    )
     with tempfile.TemporaryDirectory(prefix="asteroid-deploy-", dir=workspace) as temp:
         deployment = Path(temp) / "deployment"
         deployment.mkdir()
@@ -315,20 +373,369 @@ def _image_build(robot_id: str) -> Path:
             "--type=qemu",
             "--arch=x86_64",
             "--ip=dhcp",
-            f"--ssh-ident={config.ssh_public_key}",
         ]
+        if release_template:
+            args.extend(["--ssh-ident=none", "--sshd-pregen=no"])
+        else:
+            args.append(f"--ssh-ident={config.ssh_public_key}")
         _run(args, cwd=image_workspace, env=env)
     return image_workspace
 
 
-def _qnx_command(robot_id: str, *args: str, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+def _qnx_command(
+    robot_id: str,
+    *args: str,
+    capture_output: bool = False,
+    stdin: int | None = None,
+) -> subprocess.CompletedProcess[str]:
     _, _, image_workspace = _read_robot_config(robot_id)
     env, mkqnximage = _require_qnx_environment()
-    return _run([str(mkqnximage), *args], cwd=image_workspace, env=env, capture_output=capture_output)
+    return _run(
+        [str(mkqnximage), *args],
+        cwd=image_workspace,
+        env=env,
+        capture_output=capture_output,
+        stdin=stdin,
+    )
+
+
+def _packaged_runtime_info(image_workspace: Path) -> dict[str, Any]:
+    path = image_workspace / "output/runtime.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise CommandError(f"Packaged QNX runtime metadata is unavailable: {path}") from error
+    if not isinstance(value, dict) or not isinstance(value.get("ssh_port"), int):
+        raise CommandError(f"Packaged QNX runtime metadata is invalid: {path}")
+    return value
+
+
+def _install_packaged_runtime(robot_id: str) -> Path:
+    config, _, image_workspace = _read_robot_config(robot_id)
+    if not PACKAGE_MODE:
+        return image_workspace
+    if (
+        config.profile_id != "asteroid.humanoid.reference"
+        or _profile_adapter_id(config.profile) != "asteroid.virtual.reference"
+    ):
+        raise CommandError(
+            "The Debian package contains only the Asteroid virtual-reference image. "
+            "Build other profiles from an Asteroid source checkout with QNX SDP."
+        )
+
+    template = PACKAGED_RUNTIME / "output"
+    required = ("disk-qemu.vmdk", "disk-qemu", "ifs.bin")
+    missing = [name for name in required if not (template / name).is_file()]
+    if missing:
+        raise CommandError(
+            "The packaged QNX runtime is incomplete; missing "
+            + ", ".join(missing)
+            + f" under {template}."
+        )
+
+    output = image_workspace / "output"
+    output.mkdir(parents=True, mode=0o700, exist_ok=True)
+    output.chmod(0o700)
+    overlay = output / "disk-asteroid.qcow2"
+    if not overlay.exists():
+        for name in required:
+            shutil.copy2(template / name, output / name)
+        _run(
+            [
+                "qemu-img",
+                "create",
+                "-f",
+                "qcow2",
+                "-F",
+                "vmdk",
+                "-b",
+                str(output / "disk-qemu.vmdk"),
+                str(overlay),
+            ],
+            cwd=output,
+            capture_output=True,
+        )
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            ssh_port = listener.getsockname()[1]
+        metadata = {"schema_version": 1, "ssh_port": ssh_port}
+        (output / "runtime.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+        )
+        (output / "runtime.json").chmod(0o600)
+    return image_workspace
+
+
+def _packaged_qemu_pid(image_workspace: Path) -> int | None:
+    pid_path = image_workspace / "output/qemu.pid"
+    try:
+        pid = int(pid_path.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes()
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="ascii").split()[2]
+    except OSError:
+        return None
+    if (
+        state == "Z"
+        or b"qemu-system-x86_64" not in command
+        or b"disk-asteroid.qcow2" not in command
+    ):
+        return None
+    return pid
+
+
+def _serial_read_until(
+    connection: socket.socket,
+    buffer: bytearray,
+    markers: tuple[str, ...],
+    timeout: float,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        lines = buffer.decode("utf-8", errors="replace").replace("\r", "").split("\n")
+        if all(marker in lines for marker in markers):
+            return
+        try:
+            chunk = connection.recv(4096)
+        except socket.timeout:
+            continue
+        except OSError as error:
+            raise CommandError(f"QNX serial connection failed: {error}") from error
+        if not chunk:
+            raise CommandError("QNX serial connection closed before provisioning completed.")
+        buffer.extend(chunk)
+    tail = buffer.decode("utf-8", errors="replace")[-1200:]
+    raise CommandError(
+        "QNX serial console did not complete first-boot provisioning in time.\n" + tail
+    )
+
+
+def _packaged_serial_socket(robot_id: str) -> Path:
+    directory = Path(tempfile.gettempdir()) / f"asteroid-{os.getuid()}-{robot_id}"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    return directory / "serial.sock"
+
+
+def _packaged_qemu_cpu_args() -> list[str]:
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        raise CommandError(
+            "The packaged QNX runtime requires KVM access. Ensure /dev/kvm is "
+            "available and readable/writable by your account (usually through "
+            "the kvm group), then log in again."
+        )
+    return ["-enable-kvm", "-cpu", "host"]
+
+
+def _provision_packaged_guest(
+    robot_id: str,
+    image_workspace: Path,
+    config: RobotConfig,
+    *,
+    wait_for_startup: bool = True,
+) -> None:
+    _, workspace, _ = _read_robot_config(robot_id)
+    socket_path = _packaged_serial_socket(robot_id)
+    deadline = time.monotonic() + 15.0
+    connection: socket.socket | None = None
+    while time.monotonic() < deadline:
+        try:
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connection.settimeout(0.5)
+            connection.connect(str(socket_path))
+            break
+        except OSError:
+            if connection is not None:
+                connection.close()
+            connection = None
+            time.sleep(0.1)
+    if connection is None:
+        raise CommandError(f"Could not connect to QNX first-boot console: {socket_path}")
+
+    buffer = bytearray()
+    try:
+        if wait_for_startup:
+            _serial_read_until(connection, buffer, ("Startup complete",), 90.0)
+        try:
+            public_key = config.ssh_public_key.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise CommandError(
+                f"Could not read the generated SSH public key: {config.ssh_public_key}"
+            ) from error
+        key_fields = public_key.split()
+        if (
+            len(key_fields) < 2
+            or key_fields[0] not in {"ssh-ed25519", "ssh-rsa"}
+            or "\n" in public_key
+        ):
+            raise CommandError(f"Invalid SSH public key: {config.ssh_public_key}")
+
+        start_marker = "ASTEROID_HOST_KEY_START_" + uuid.uuid4().hex
+        end_marker = "ASTEROID_HOST_KEY_END_" + uuid.uuid4().hex
+        authorized_keys = shlex.quote(public_key)
+        command = " && ".join(
+            [
+                "slay dhcpcd >/dev/null 2>&1 || true",
+                "ifconfig vtnet0 10.0.2.15 netmask 255.255.255.0",
+                "route add default 10.0.2.2",
+                "mkdir -p /data/home/root/.ssh",
+                f"printf '%s\\n' {authorized_keys} > /data/home/root/.ssh/authorized_keys",
+                "chmod 700 /data/home/root/.ssh",
+                "chmod 600 /data/home/root/.ssh/authorized_keys",
+                f"printf '%s\\n' {shlex.quote(start_marker)}",
+                "cat /data/var/ssh/ssh_host_ed25519_key.pub",
+                f"printf '%s\\n' {shlex.quote(end_marker)}",
+            ]
+        )
+        connection.sendall(command.encode("utf-8") + b"\r")
+        _serial_read_until(connection, buffer, (start_marker, end_marker), 15.0)
+        lines = buffer.decode("utf-8", errors="replace").replace("\r", "").split("\n")
+        start = lines.index(start_marker)
+        end = lines.index(end_marker, start + 1)
+        host_key = next(
+            (line.strip() for line in lines[start + 1 : end] if line.strip()),
+            "",
+        )
+        host_key_fields = host_key.split()
+        if len(host_key_fields) < 2 or host_key_fields[0] != "ssh-ed25519":
+            raise CommandError("QNX guest did not return a valid Ed25519 SSH host key.")
+        host_key_path = image_workspace / "output/ssh_host_ed25519_key.pub"
+        host_key_path.write_text(host_key + "\n", encoding="utf-8")
+        host_key_path.chmod(0o600)
+        typer.echo(f"Provisioned per-install SSH access for {workspace.name}.")
+    finally:
+        connection.close()
+
+
+def _boot_packaged_guest(robot_id: str) -> None:
+    config, _, image_workspace = _read_robot_config(robot_id)
+    image_workspace = _install_packaged_runtime(robot_id)
+    pid = _packaged_qemu_pid(image_workspace)
+    if pid is not None:
+        host_key_path = image_workspace / "output/ssh_host_ed25519_key.pub"
+        if not host_key_path.is_file():
+            log_path = image_workspace / "output/qemu.out"
+            try:
+                started = "Startup complete" in log_path.read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError:
+                started = False
+            _provision_packaged_guest(
+                robot_id,
+                image_workspace,
+                config,
+                wait_for_startup=not started,
+            )
+        return
+
+    output = image_workspace / "output"
+    metadata = _packaged_runtime_info(image_workspace)
+    qemu = shutil.which("qemu-system-x86_64")
+    if qemu is None:
+        raise CommandError("Required command not found: qemu-system-x86_64")
+    cpu_args = _packaged_qemu_cpu_args()
+    socket_path = _packaged_serial_socket(robot_id)
+    for path in (output / "qemu.pid", socket_path):
+        path.unlink(missing_ok=True)
+    log_path = output / "qemu.out"
+    serial = (
+        f"socket,id=asteroid-serial,path={socket_path},"
+        f"server=on,wait=off,logfile={log_path},logappend=on"
+    )
+    args = [
+        qemu,
+        "-daemonize",
+        "-pidfile",
+        str(output / "qemu.pid"),
+        "-m",
+        "1G",
+        "-smp",
+        "2",
+        *cpu_args,
+        "-display",
+        "none",
+        "-monitor",
+        "none",
+        "-chardev",
+        serial,
+        "-serial",
+        "chardev:asteroid-serial",
+        "-kernel",
+        str(output / "ifs.bin"),
+        "-drive",
+        f"file={output / 'disk-asteroid.qcow2'},if=ide,id=drv0",
+        "-netdev",
+        (
+            "user,id=net0,hostfwd=tcp:127.0.0.1:"
+            f"{metadata['ssh_port']}-:22"
+        ),
+        "-device",
+        "virtio-net-pci,netdev=net0",
+        "-object",
+        "rng-random,filename=/dev/urandom,id=rng0",
+        "-device",
+        "virtio-rng-pci,rng=rng0",
+    ]
+    _run(args, cwd=output, capture_output=True)
+    try:
+        _provision_packaged_guest(robot_id, image_workspace, config)
+    except (CommandError, OSError):
+        _stop_packaged_guest(robot_id)
+        raise
+
+
+def _stop_packaged_guest(robot_id: str) -> None:
+    _, _, image_workspace = _read_robot_config(robot_id)
+    pid = _packaged_qemu_pid(image_workspace)
+    if pid is None:
+        (image_workspace / "output/qemu.pid").unlink(missing_ok=True)
+        return
+    try:
+        os.kill(pid, 15)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if _packaged_qemu_pid(image_workspace) is None:
+            (image_workspace / "output/qemu.pid").unlink(missing_ok=True)
+            _packaged_serial_socket(robot_id).unlink(missing_ok=True)
+            return
+        time.sleep(0.1)
+    if _packaged_qemu_pid(image_workspace) == pid:
+        os.kill(pid, 9)
+    (image_workspace / "output/qemu.pid").unlink(missing_ok=True)
+    _packaged_serial_socket(robot_id).unlink(missing_ok=True)
+
+
+def _boot_guest(robot_id: str) -> None:
+    if PACKAGE_MODE:
+        _boot_packaged_guest(robot_id)
+        return
+    _, _, image_workspace = _read_robot_config(robot_id)
+    pid_path = image_workspace / "output/qemu.pid"
+    try:
+        previous_pid = int(pid_path.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        previous_pid = None
+    _qnx_command(robot_id, "--run=-h", stdin=subprocess.DEVNULL)
+    _wait_for_guest_boot(image_workspace, previous_pid=previous_pid)
+
+
+def _stop_guest(robot_id: str) -> None:
+    if PACKAGE_MODE:
+        _stop_packaged_guest(robot_id)
+    else:
+        _qnx_command(robot_id, "--stop")
 
 
 def _robot_ip(robot_id: str) -> str:
     _, _, image_workspace = _read_robot_config(robot_id)
+    if PACKAGE_MODE:
+        _packaged_runtime_info(image_workspace)
+        return "127.0.0.1"
     options_path = image_workspace / "local/options"
     try:
         options = options_path.read_text(encoding="utf-8")
@@ -351,6 +758,16 @@ def _robot_ip(robot_id: str) -> str:
             "Check that the guest booted and QEMU networking is active."
         )
     return addresses[0]
+
+
+def _guest_ssh_port(robot_id: str) -> int:
+    if not PACKAGE_MODE:
+        return 22
+    _, _, image_workspace = _read_robot_config(robot_id)
+    port = _packaged_runtime_info(image_workspace).get("ssh_port")
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        raise CommandError(f"Invalid packaged QNX SSH port for robot {robot_id}.")
+    return port
 
 
 def _neighbor_ipv4_addresses(neighbors: str, mac: str) -> list[str]:
@@ -385,7 +802,11 @@ def _is_usable_ipv4(candidate: str) -> bool:
 
 def _trust_guest_host_key(robot_id: str, address: str) -> Path:
     _, workspace, image_workspace = _read_robot_config(robot_id)
-    public_key_path = image_workspace / "local/misc_files/ssh_host_ed25519_key.pub"
+    public_key_path = (
+        image_workspace / "output/ssh_host_ed25519_key.pub"
+        if PACKAGE_MODE
+        else image_workspace / "local/misc_files/ssh_host_ed25519_key.pub"
+    )
     try:
         expected = public_key_path.read_text(encoding="utf-8").split()
     except OSError as error:
@@ -395,9 +816,11 @@ def _trust_guest_host_key(robot_id: str, address: str) -> Path:
     if len(expected) < 2 or expected[0] != "ssh-ed25519":
         raise CommandError(f"QNX image has an invalid SSH host public key: {public_key_path}")
 
+    port = _guest_ssh_port(robot_id)
     scan = _run(
-        ["ssh-keyscan", "-T", "5", "-t", "ed25519", address],
+        ["ssh-keyscan", "-p", str(port), "-T", "5", "-t", "ed25519", address],
         capture_output=True,
+        stdin=subprocess.DEVNULL,
     ).stdout
     matches = [
         fields
@@ -414,12 +837,28 @@ def _trust_guest_host_key(robot_id: str, address: str) -> Path:
             "in this isolated image."
         )
     known_hosts = workspace / "known_hosts"
-    known_hosts.write_text(
-        f"{address} {matches[0][1]} {matches[0][2]}\n",
-        encoding="utf-8",
-    )
+    known_hosts.write_text(" ".join(matches[0][:3]) + "\n", encoding="utf-8")
     known_hosts.chmod(0o600)
     return known_hosts
+
+
+def _wait_for_guest_ssh(
+    robot_id: str, address: str, timeout: float = 30.0
+) -> Path:
+    deadline = time.monotonic() + timeout
+    last_error = "QNX guest SSH is not ready"
+    while time.monotonic() < deadline:
+        try:
+            return _trust_guest_host_key(robot_id, address)
+        except CommandError as error:
+            if not str(error).startswith("Command failed with exit code"):
+                raise
+            last_error = str(error)
+            time.sleep(0.5)
+    raise CommandError(
+        f"QNX guest SSH did not become ready at {address} within {timeout:.0f} seconds. "
+        f"Last error: {last_error}"
+    )
 
 
 def _ssh(robot_id: str, remote_command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -432,6 +871,8 @@ def _ssh(robot_id: str, remote_command: list[str]) -> subprocess.CompletedProces
             "ssh",
             "-i",
             str(private_key),
+            "-p",
+            str(_guest_ssh_port(robot_id)),
             "-o",
             "BatchMode=yes",
             "-o",
@@ -441,10 +882,577 @@ def _ssh(robot_id: str, remote_command: list[str]) -> subprocess.CompletedProces
             "-o",
             "StrictHostKeyChecking=yes",
             f"root@{address}",
-            *remote_command,
+            shlex.join(remote_command),
         ],
         capture_output=True,
+        stdin=subprocess.DEVNULL,
     )
+
+
+def _ssh_base(config: RobotConfig, address: str) -> list[str]:
+    known_hosts = _trust_guest_host_key(config.robot_id, address)
+    return [
+        "ssh",
+        "-T",
+        "-i",
+        str(config.ssh_public_key.with_suffix("")),
+        "-p",
+        str(_guest_ssh_port(config.robot_id)),
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=5",
+        "-o",
+        f"UserKnownHostsFile={known_hosts}",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "--",
+        f"root@{address}",
+    ]
+
+
+def _scp_to_guest(config: RobotConfig, address: str, source: Path, destination: str) -> None:
+    known_hosts = _trust_guest_host_key(config.robot_id, address)
+    command = [
+        "scp",
+        "-i",
+        str(config.ssh_public_key.with_suffix("")),
+        "-P",
+        str(_guest_ssh_port(config.robot_id)),
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=5",
+        "-o",
+        f"UserKnownHostsFile={known_hosts}",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "--",
+        str(source),
+        f"root@{address}:{destination}",
+    ]
+    _run(command, stdin=subprocess.DEVNULL)
+
+
+def _host_address_for_guest(address: str) -> str:
+    route = _run(["ip", "route", "get", address], capture_output=True).stdout.split()
+    try:
+        source = route[route.index("src") + 1]
+    except (ValueError, IndexError) as error:
+        raise CommandError(f"Could not determine the host address reachable by QNX guest {address}") from error
+    if not _is_usable_ipv4(source):
+        raise CommandError(f"Host route to QNX guest returned an unusable source address: {source}")
+    return source
+
+
+def _wait_for_tcp(host: str, port: int, process: subprocess.Popen[str],
+                  label: str, timeout: float = 45.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise CommandError(f"{label} exited before becoming ready (exit {process.returncode})")
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return
+        except OSError:
+            time.sleep(0.25)
+    raise CommandError(f"{label} did not become ready at {host}:{port} within {timeout:.0f} seconds")
+
+
+def _wait_for_external_tcp(host: str, port: int, label: str, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return
+        except OSError:
+            time.sleep(0.25)
+    raise CommandError(
+        f"{label} is unavailable at {host}:{port}. Start `asteroid test mujoco` "
+        "in another terminal and retry."
+    )
+
+
+def _stop_process(process: subprocess.Popen[str]) -> None:
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _start_mujoco(config: RobotConfig, listen_host: str) -> subprocess.Popen[str]:
+    command = [
+        "uv",
+        "run",
+        "--project",
+        str(ROOT / "testing/mujoco/asteroidbot"),
+        "python",
+        "-m",
+        "simulation.main",
+        "--profile",
+        str(config.profile),
+        "--listen-host",
+        listen_host,
+        "--port",
+        "7777",
+    ]
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=ROOT / "testing/mujoco/asteroidbot",
+            stdin=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError as error:
+        raise CommandError(f"Could not start MuJoCo: {error}") from error
+    try:
+        _wait_for_tcp(listen_host, 7777, process, "MuJoCo simulator")
+    except CommandError:
+        _stop_process(process)
+        raise
+    return process
+
+
+def _start_observation_service(
+    config: RobotConfig, bridge_host: str
+) -> subprocess.Popen[str]:
+    command = [
+        "uv",
+        "run",
+        "--project",
+        str(ROOT / "testing/mujoco/asteroidbot"),
+        "python",
+        "-m",
+        "simulation.observation",
+        "--profile",
+        str(config.profile),
+        "--bridge-host",
+        bridge_host,
+        "--bridge-port",
+        "7777",
+        "--listen-host",
+        "127.0.0.1",
+        "--port",
+        "7780",
+    ]
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=ROOT / "testing/mujoco/asteroidbot",
+            stdin=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError as error:
+        raise CommandError(f"Could not start the observation service: {error}") from error
+    try:
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise CommandError(
+                    "Observation service exited before becoming ready "
+                    f"(exit {process.returncode})"
+                )
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:7780/health", timeout=1.0) as response:
+                    status = json.loads(response.read())
+                if status.get("status") == "healthy":
+                    return process
+            except (OSError, urllib.error.URLError, ValueError):
+                time.sleep(0.25)
+        raise CommandError("Observation service did not become ready at 127.0.0.1:7780")
+    except CommandError:
+        _stop_process(process)
+        raise
+
+
+def _platform_services_config(host: str, safety_policy: str) -> str:
+    return (
+        "schema_version 1\n"
+        "service hardware asteroid.hardware asteroid-hardware "
+        "/data/asteroid/bin/asteroid_hardware_service - never "
+        f"--profile /etc/asteroid/robot_profile.json --host {host} --port 7777 "
+        "--identity-policy /etc/asteroid/identities.conf\n"
+        "service safety asteroid.safety asteroid-safety "
+        "/data/asteroid/bin/asteroid_safety_service hardware never "
+        f"--policy {safety_policy} --profile /etc/asteroid/robot_profile.json "
+        "--identity-policy /etc/asteroid/identities.conf\n"
+        "service action-wave asteroid.action.wave asteroid-action-wave "
+        "/data/asteroid/bin/asteroid_humanoid_wave_action hardware,safety never "
+        "asteroid-action-wave 0 /etc/asteroid/robot_profile.json\n"
+        "service action-gripper asteroid.action.gripper asteroid-action-gripper "
+        "/data/asteroid/bin/asteroid_gripper_action hardware,safety never "
+        "asteroid-action-gripper 0 /etc/asteroid/robot_profile.json\n"
+    )
+
+
+def _virtual_platform_services_config(safety_policy: str) -> str:
+    return (
+        "schema_version 1\n"
+        "service hardware asteroid.hardware asteroid-hardware "
+        "/data/asteroid/bin/asteroid_virtual_hardware_service - never "
+        "--profile /etc/asteroid/robot_profile.json "
+        "--identity-policy /etc/asteroid/identities.conf\n"
+        "service safety asteroid.safety asteroid-safety "
+        "/data/asteroid/bin/asteroid_safety_service hardware never "
+        f"--policy {safety_policy} --profile /etc/asteroid/robot_profile.json "
+        "--identity-policy /etc/asteroid/identities.conf\n"
+        "service action-wave asteroid.action.wave asteroid-action-wave "
+        "/data/asteroid/bin/asteroid_humanoid_wave_action hardware,safety never "
+        "asteroid-action-wave 0 /etc/asteroid/robot_profile.json\n"
+        "service action-gripper asteroid.action.gripper asteroid-action-gripper "
+        "/data/asteroid/bin/asteroid_gripper_action hardware,safety never "
+        "asteroid-action-gripper 0 /etc/asteroid/robot_profile.json\n"
+    )
+
+
+def _simulation_motion_policy(config: RobotConfig, workspace: Path) -> Path:
+    profile_adapter = _profile_adapter_id(config.profile)
+    supported_reference = (
+        config.profile_id == "unitree.h1.reference" and profile_adapter == "mujoco.tcp"
+    ) or (
+        config.profile_id == "asteroid.humanoid.reference"
+        and profile_adapter == "asteroid.virtual.reference"
+    )
+    if not supported_reference:
+        raise CommandError("Simulation motion is restricted to Asteroid reference profiles")
+    try:
+        source = config.safety_policy.read_text(encoding="utf-8")
+    except OSError as error:
+        raise CommandError(f"Cannot read Safety policy {config.safety_policy}: {error}") from error
+    enabled, enabled_count = re.subn(
+        r"(?m)^robot_enabled=false$", "robot_enabled=true", source
+    )
+    policy, stop_count = re.subn(
+        r"(?m)^emergency_stop_active=true$", "emergency_stop_active=false", enabled
+    )
+    if enabled_count != 1 or stop_count != 1:
+        raise CommandError(
+            "Simulation motion requires a policy with robot_enabled=false and "
+            "emergency_stop_active=true; no policy was changed."
+        )
+    path = workspace / "safety-policy.simulation-only.conf"
+    path.write_text(
+        "# Temporary QEMU reference-only policy. Never use on physical hardware.\n" + policy,
+        encoding="utf-8",
+    )
+    path.chmod(0o644)
+    return path
+
+
+def _start_qnx_services(
+    config: RobotConfig,
+    address: str,
+    host_address: str,
+    policy_path: Path | None,
+    hardware_adapter: str,
+) -> subprocess.Popen[str]:
+    workspace = ROBOT_ROOT / config.robot_id
+    guest_policy = (
+        "/tmp/asteroid-safety-policy-simulation-only.conf"
+        if policy_path is not None
+        else "/etc/asteroid/safety_policy.conf"
+    )
+    service_config = workspace / "services.control.conf"
+    if hardware_adapter == "asteroid.virtual.reference":
+        service_text = _virtual_platform_services_config(guest_policy)
+    elif hardware_adapter == "mujoco.tcp":
+        service_text = _platform_services_config(host_address, guest_policy)
+    else:
+        raise CommandError(f"Unsupported hardware adapter: {hardware_adapter}")
+    service_config.write_text(service_text, encoding="utf-8")
+    service_config.chmod(0o644)
+    _scp_to_guest(config, address, service_config, "/tmp/asteroid-services.control.conf")
+    if policy_path is not None:
+        _scp_to_guest(
+            config,
+            address,
+            policy_path,
+            "/tmp/asteroid-safety-policy-simulation-only.conf",
+        )
+    remote = shlex.join(
+        [
+            "/data/asteroid/bin/asteroid_guardian",
+            "/data/asteroid/bin/asteroid_supervisor",
+            "--platform-config",
+            "/tmp/asteroid-services.control.conf",
+            "--identity-policy",
+            "/etc/asteroid/identities.conf",
+        ]
+    )
+    try:
+        return subprocess.Popen(
+            [*_ssh_base(config, address), remote],
+            stdin=subprocess.PIPE,
+            text=True,
+        )
+    except OSError as error:
+        raise CommandError(f"Could not start the QNX service session: {error}") from error
+
+
+def _wait_for_actions(robot_id: str, process: subprocess.Popen[str]) -> dict[str, Any]:
+    deadline = time.monotonic() + 30.0
+    last_error = "Action API did not become ready"
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise CommandError(f"QNX Supervisor session exited (exit {process.returncode})")
+        try:
+            catalog = _robot_action_catalog(robot_id)
+            if catalog["actions"]:
+                return catalog
+            last_error = "Action API is reachable but has no active profile-compatible actions"
+        except CommandError as error:
+            last_error = str(error)
+            time.sleep(0.5)
+    raise CommandError(last_error)
+
+
+def _cleanup_control_files(robot_id: str) -> None:
+    _ssh(
+        robot_id,
+        [
+            "rm",
+            "-f",
+            "/tmp/asteroid-services.control.conf",
+            "/tmp/asteroid-safety-policy-simulation-only.conf",
+        ],
+    )
+
+
+def _dispatch_cli_action(
+    robot_id: str,
+    action_id: str,
+    arguments: dict[str, Any],
+    timeout: float = 120.0,
+) -> None:
+    goal_id = "cli-" + uuid.uuid4().hex[:20]
+    arguments_json = json.dumps(arguments, separators=(",", ":"))
+    typer.echo(f"CLI -> Asteroid Action API: {action_id} {arguments_json}")
+    accepted = _ssh(
+        robot_id,
+        [
+            "/data/asteroid/bin/asteroid_actionctl",
+            "execute",
+            action_id,
+            goal_id,
+            arguments_json,
+        ],
+    ).stdout.strip()
+    typer.echo(f"QNX -> CLI: {accepted}")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = _ssh(
+            robot_id,
+            [
+                "/data/asteroid/bin/asteroid_actionctl",
+                "status",
+                action_id,
+                goal_id,
+            ],
+        ).stdout.strip()
+        fields = response.split()
+        if len(fields) != 2 or fields[0] != goal_id:
+            raise CommandError(f"Unexpected action status: {response}")
+        state = fields[1]
+        typer.echo(f"Action {goal_id}: {state}")
+        if state == "completed":
+            typer.echo("Asteroid reports the built-in action completed.")
+            return
+        if state == "failed":
+            raise CommandError(f"Action {goal_id} failed: {response}")
+        if state not in {"running", "idle"}:
+            raise CommandError(f"Unexpected action status: {response}")
+        time.sleep(0.5)
+    raise CommandError(f"Action {goal_id} did not finish within {timeout:.0f} seconds")
+
+
+def _run_gemini_request(
+    config: RobotConfig,
+    address: str,
+    instruction: str,
+    *,
+    observation_service: bool = True,
+    audio_bytes: bytes | None = None,
+    speak_result: bool = False,
+) -> None:
+    request_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".json", delete=False
+        ) as request_file:
+            request: dict[str, Any] = {
+                "schema_version": 1,
+                "instruction": instruction,
+                "observation": {
+                    "images": [],
+                    "state": {
+                        "timestamp_monotonic_ns": time.monotonic_ns(),
+                        "source": (
+                            "mujoco_observation_service"
+                            if observation_service
+                            else "virtual_reference_no_physics"
+                        ),
+                    },
+                },
+            }
+            if audio_bytes is not None:
+                request["audio"] = {
+                    "mime_type": "audio/pcm;rate=16000",
+                    "data_base64": base64.b64encode(audio_bytes).decode("ascii"),
+                }
+            json.dump(request, request_file)
+            request_path = Path(request_file.name)
+        environment = os.environ.copy()
+        environment["ASTEROID_QNX_HOST"] = f"root@{address}"
+        environment["ASTEROID_QNX_SSH_IDENTITY"] = str(
+            config.ssh_public_key.with_suffix("")
+        )
+        environment["ASTEROID_QNX_KNOWN_HOSTS"] = str(
+            ROBOT_ROOT / config.robot_id / "known_hosts"
+        )
+        environment["ASTEROID_QNX_SSH_PORT"] = str(_guest_ssh_port(config.robot_id))
+        command = [
+            sys.executable,
+            str(ROOT / "tools/asteroid_task_broker.py"),
+            str(request_path),
+            "--profile",
+            config.profile_id,
+            "--profile-config",
+            str(config.profile),
+            "--actionctl",
+            str(ROOT / "tools/asteroid-qnx-ssh"),
+            "--vla",
+            str(ROOT / "tools/asteroid_vla.py"),
+            "--dispatch",
+        ]
+        if observation_service:
+            command.extend(
+                [
+                    "--observation-url",
+                    "http://127.0.0.1:7780/v1/observation",
+                ]
+            )
+        typer.echo(f"CLI -> Gemini: {instruction}")
+        result = subprocess.run(
+            command,
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        if result.stdout:
+            typer.echo(result.stdout.rstrip())
+        if result.returncode:
+            raise CommandError(
+                result.stderr.strip()
+                or f"Gemini task broker failed with exit code {result.returncode}"
+            )
+        if speak_result:
+            _speak_task_result(result.stdout)
+    except OSError as error:
+        raise CommandError(f"Could not run Gemini task broker: {error}") from error
+    finally:
+        if request_path is not None:
+            request_path.unlink(missing_ok=True)
+
+
+def _capture_microphone_audio() -> bytes:
+    try:
+        import sounddevice as sd
+    except (ImportError, OSError) as error:
+        raise CommandError(
+            "Voice input is optional. Install it with "
+            "`uv sync --project tools/asteroid-cli --extra voice` and ensure "
+            "PortAudio is available on the host."
+        ) from error
+    if not sys.stdin.isatty():
+        raise CommandError("Voice capture requires an interactive terminal.")
+    try:
+        input("Press Enter to begin microphone capture...")
+    except EOFError as error:
+        raise CommandError("Microphone capture was cancelled before it started.") from error
+
+    sample_rate = 16_000
+    frames_per_read = 1_600
+    maximum_seconds = 30
+    maximum_bytes = sample_rate * 2 * maximum_seconds
+    audio = bytearray()
+    try:
+        with sd.RawInputStream(
+            samplerate=sample_rate,
+            channels=1,
+            dtype="int16",
+            blocksize=frames_per_read,
+        ) as stream:
+            typer.echo("Recording; press Enter to finish (maximum 30 seconds).")
+            started = time.monotonic()
+            while (
+                len(audio) < maximum_bytes
+                and time.monotonic() - started < maximum_seconds
+            ):
+                chunk, overflowed = stream.read(frames_per_read)
+                if overflowed:
+                    raise CommandError(
+                        "Microphone input overflowed; retry in a quieter system load."
+                    )
+                audio.extend(chunk)
+                if select.select([sys.stdin], [], [], 0)[0]:
+                    sys.stdin.readline()
+                    break
+    except sd.PortAudioError as error:
+        raise CommandError(f"Microphone capture failed: {error}") from error
+    if len(audio) < 3_200:
+        raise CommandError("Microphone capture was too short; record at least 0.1 seconds.")
+    typer.echo(f"Captured {len(audio) / (sample_rate * 2):.1f} seconds of host microphone audio.")
+    return bytes(audio)
+
+
+def _speak_task_result(output: str) -> None:
+    try:
+        result = json.loads(output)
+    except (TypeError, ValueError) as error:
+        raise CommandError("Gemini returned an invalid result for speech output.") from error
+    if not isinstance(result, dict):
+        raise CommandError("Gemini result for speech output must be a JSON object.")
+    proposal = result.get("proposal", result.get("decision"))
+    if not isinstance(proposal, dict):
+        raise CommandError("Gemini result has no validated task decision to speak.")
+    explanation = proposal.get("explanation", "")
+    if not isinstance(explanation, str):
+        raise CommandError("Gemini result explanation is malformed.")
+    segments = [explanation[:512]] if explanation else []
+    action_id = result.get("action_id")
+    state = result.get("state")
+    if isinstance(action_id, str) and isinstance(state, str):
+        segments.append(f"Asteroid reports {action_id} {state}.")
+    if not segments:
+        segments.append("Asteroid received the spoken request.")
+    speech = " ".join(segments)
+    speaker = shutil.which("espeak-ng") or shutil.which("espeak")
+    if speaker is None:
+        raise CommandError(
+            "Speech output requires eSpeak NG. Install the host package `espeak-ng` "
+            "and retry."
+        )
+    try:
+        spoken = subprocess.run(
+            [speaker, "--stdin"],
+            input=speech,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CommandError(f"Speech output failed: {error}") from error
+    if spoken.returncode:
+        raise CommandError(
+            f"Speech output failed with exit code {spoken.returncode}: "
+            f"{spoken.stderr.strip()}"
+        )
 
 
 def _robot_action_catalog(robot_id: str) -> dict[str, Any]:
@@ -526,11 +1534,30 @@ def _wait_for_guest_boot(
 
 @app.command()
 def setup() -> None:
-    """Check host tools and the initialized QNX 8.0 development environment."""
-    required = ("cmake", "ninja", "qemu-system-x86_64", "qemu-img", "uv", "ssh")
+    """Check host tools and the available QNX reference runtime."""
+    required = ("qemu-system-x86_64", "qemu-img", "ssh")
+    if not PACKAGE_MODE:
+        required = (*required, "cmake", "ninja", "uv")
     missing = [name for name in required if shutil.which(name) is None]
     for name in required:
         typer.echo(f"{name}: {'available' if name not in missing else 'missing'}")
+    if PACKAGE_MODE:
+        image_available = all(
+            (PACKAGED_RUNTIME / "output" / name).is_file()
+            for name in ("ifs.bin", "disk-qemu.vmdk", "disk-qemu")
+        )
+        typer.echo(
+            "Bundled QNX reference image: "
+            + ("available" if image_available else "missing")
+        )
+        kvm_available = os.access("/dev/kvm", os.R_OK | os.W_OK)
+        typer.echo(
+            "KVM acceleration: "
+            + ("available" if kvm_available else "unavailable (required)")
+        )
+        if missing or not image_available or not kvm_available:
+            raise typer.Exit(1)
+        return
     for name in ("QNX_HOST", "QNX_TARGET"):
         typer.echo(f"{name}: {os.environ.get(name, 'not set')}")
     try:
@@ -541,6 +1568,120 @@ def setup() -> None:
     typer.echo(f"mkqnximage: {mkqnximage}")
     if missing:
         raise typer.Exit(1)
+
+
+@app.command()
+def start(
+    robot_id: Annotated[
+        str, typer.Argument(help="Local virtual robot workspace to start.")
+    ] = "asteroid-dev",
+) -> None:
+    """Build if needed, boot the virtual QNX reference, and open its CLI."""
+    try:
+        _validate_robot_id(robot_id)
+        workspace = ROBOT_ROOT / robot_id
+        workspace.mkdir(parents=True, exist_ok=True)
+        if not (workspace / "robot.json").is_file():
+            allowed_generated_files = {"id_ed25519", "id_ed25519.pub"}
+            existing_names = {path.name for path in workspace.iterdir()}
+            if not existing_names.issubset(allowed_generated_files):
+                raise CommandError(
+                    f"Refusing to initialize a non-empty robot workspace: {workspace}"
+                )
+            private_key = workspace / "id_ed25519"
+            public_key = private_key.with_suffix(".pub")
+            if private_key.exists() != public_key.exists():
+                raise CommandError(
+                    f"Incomplete generated SSH key pair in {workspace}; remove only "
+                    "the incomplete id_ed25519 files and retry."
+                )
+            if not private_key.exists():
+                _run(
+                    [
+                        "ssh-keygen",
+                        "-q",
+                        "-t",
+                        "ed25519",
+                        "-N",
+                        "",
+                        "-f",
+                        str(private_key),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                )
+            _create_robot_configuration(
+                robot_id,
+                DEFAULT_PROFILE,
+                DEFAULT_SAFETY_POLICY,
+                public_key,
+                allow_generated_key_workspace=True,
+            )
+        config, _, image_workspace = _read_robot_config(robot_id)
+        if (
+            config.profile_id != "asteroid.humanoid.reference"
+            or _profile_adapter_id(config.profile) != "asteroid.virtual.reference"
+        ):
+            raise CommandError(
+                "`asteroid start` requires the MuJoCo-free virtual humanoid profile. "
+                "Use `asteroid robot control` for a separately configured test profile."
+            )
+        if PACKAGE_MODE:
+            _install_packaged_runtime(robot_id)
+        elif not (image_workspace / "output/disk-qemu.vmdk").is_file():
+            typer.echo("Building the first QNX/QEMU reference image...")
+            _image_build(robot_id)
+        typer.echo(
+            "Starting Asteroid's virtual reference session. It does not control "
+            "physical hardware or simulate humanoid physics."
+        )
+        robot_control(robot_id, simulation_motion=True)
+    except (CommandError, OSError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+
+@test_app.command("mujoco")
+def test_mujoco(
+    robot_id: Annotated[str, typer.Argument(help="Booted virtual robot ID.")],
+) -> None:
+    """Run the external MuJoCo test fixture and observation service."""
+    simulator: subprocess.Popen[str] | None = None
+    observation: subprocess.Popen[str] | None = None
+    try:
+        config, _, _ = _read_robot_config(robot_id)
+        address = _robot_ip(robot_id)
+        host_address = _host_address_for_guest(address)
+        typer.echo(
+            f"Starting test-only MuJoCo fixture for {robot_id} at "
+            f"{host_address}:7777."
+        )
+        simulator = _start_mujoco(config, host_address)
+        observation = _start_observation_service(config, host_address)
+        typer.echo(
+            "MuJoCo bridge and observation service are ready. In another terminal, "
+            f"run `asteroid robot control {robot_id}`. Press Ctrl-C here to stop "
+            "the test processes."
+        )
+        while simulator.poll() is None:
+            if observation.poll() is not None:
+                raise CommandError(
+                    "MuJoCo observation service exited while the simulator was running."
+                )
+            time.sleep(0.5)
+        if simulator.returncode:
+            raise CommandError(
+                f"MuJoCo simulator exited with code {simulator.returncode}."
+            )
+    except (CommandError, OSError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+    except KeyboardInterrupt:
+        typer.echo("\nStopping MuJoCo test processes.")
+    finally:
+        if observation is not None:
+            _stop_process(observation)
+        if simulator is not None:
+            _stop_process(simulator)
 
 
 @app.command()
@@ -564,6 +1705,57 @@ def build(
         raise typer.Exit(1) from error
 
 
+def _create_robot_configuration(
+    robot_id: str,
+    profile: Path,
+    safety_policy: Path,
+    ssh_public_key: Path | None,
+    *,
+    allow_generated_key_workspace: bool = False,
+) -> None:
+    _validate_robot_id(robot_id)
+    profile = profile.expanduser().resolve(strict=True)
+    safety_policy = safety_policy.expanduser().resolve(strict=True)
+    key = (
+        ssh_public_key.expanduser().resolve(strict=True)
+        if ssh_public_key
+        else _ssh_public_key_default()
+    )
+    if not key.is_file():
+        raise CommandError(f"SSH public key is not a file: {key}")
+    if not key.with_suffix("").is_file():
+        raise CommandError(f"Matching SSH private key does not exist: {key.with_suffix('')}")
+    _validate_profile_pair(profile, safety_policy)
+    profile_id = _strict_json_object(profile).get("robot_id")
+    if not isinstance(profile_id, str) or not profile_id:
+        raise CommandError(f"Robot profile has no valid robot_id: {profile}")
+    workspace = ROBOT_ROOT / robot_id
+    if workspace.exists():
+        allowed_generated_files = {"id_ed25519", "id_ed25519.pub"}
+        existing_names = {path.name for path in workspace.iterdir()}
+        if (
+            not allow_generated_key_workspace
+            or not existing_names
+            or not existing_names.issubset(allowed_generated_files)
+        ):
+            raise CommandError(f"Virtual robot already exists: {workspace}")
+    else:
+        workspace.mkdir(parents=True, mode=0o700)
+    workspace.chmod(0o700)
+    config = {
+        "schema_version": 1,
+        "robot_id": robot_id,
+        "robot_profile_id": profile_id,
+        "profile": str(profile),
+        "safety_policy": str(safety_policy),
+        "ssh_public_key": str(key),
+    }
+    (workspace / "robot.json").write_text(
+        json.dumps(config, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 @robot_app.command("create")
 def robot_create(
     robot_id: Annotated[str, typer.Argument(help="Unique local virtual robot ID.")],
@@ -577,35 +1769,10 @@ def robot_create(
 ) -> None:
     """Create isolated configuration for a virtual humanoid."""
     try:
-        _validate_robot_id(robot_id)
-        profile = profile.expanduser().resolve(strict=True)
-        safety_policy = safety_policy.expanduser().resolve(strict=True)
-        key = ssh_public_key.expanduser().resolve(strict=True) if ssh_public_key else _ssh_public_key_default()
-        if not key.is_file():
-            raise CommandError(f"SSH public key is not a file: {key}")
-        if not key.with_suffix("").is_file():
-            raise CommandError(f"Matching SSH private key does not exist: {key.with_suffix('')}")
-        _validate_profile_pair(profile, safety_policy)
-        profile_id = _strict_json_object(profile).get("robot_id")
-        if not isinstance(profile_id, str) or not profile_id:
-            raise CommandError(f"Robot profile has no valid robot_id: {profile}")
-        workspace = ROBOT_ROOT / robot_id
-        if workspace.exists():
-            raise CommandError(f"Virtual robot already exists: {workspace}")
-        workspace.mkdir(parents=True)
-        config = {
-            "schema_version": 1,
-            "robot_id": robot_id,
-            "robot_profile_id": profile_id,
-            "profile": str(profile),
-            "safety_policy": str(safety_policy),
-            "ssh_public_key": str(key),
-        }
-        (workspace / "robot.json").write_text(
-            json.dumps(config, indent=2) + "\n",
-            encoding="utf-8",
+        _create_robot_configuration(
+            robot_id, profile, safety_policy, ssh_public_key
         )
-        typer.echo(f"Created virtual robot configuration: {workspace}")
+        typer.echo(f"Created virtual robot configuration: {ROBOT_ROOT / robot_id}")
         typer.echo(f"Next: asteroid image build --robot {robot_id}")
     except (CommandError, OSError) as error:
         typer.echo(str(error), err=True)
@@ -619,15 +1786,13 @@ def robot_boot(
     """Boot a previously built QNX virtual robot headlessly."""
     try:
         _, _, image_workspace = _read_robot_config(robot_id)
-        if not (image_workspace / "output/disk-qemu.vmdk").is_file():
-            raise CommandError(f"QNX image is missing; run `asteroid image build --robot {robot_id}`.")
-        pid_path = image_workspace / "output/qemu.pid"
-        try:
-            previous_pid = int(pid_path.read_text(encoding="ascii").strip())
-        except (OSError, ValueError):
-            previous_pid = None
-        _qnx_command(robot_id, "--run=-h")
-        _wait_for_guest_boot(image_workspace, previous_pid=previous_pid)
+        if PACKAGE_MODE:
+            _install_packaged_runtime(robot_id)
+        elif not (image_workspace / "output/disk-qemu.vmdk").is_file():
+            raise CommandError(
+                f"QNX image is missing; run `asteroid image build --robot {robot_id}`."
+            )
+        _boot_guest(robot_id)
         typer.echo(f"Started QNX virtual robot {robot_id}.")
     except CommandError as error:
         typer.echo(str(error), err=True)
@@ -640,7 +1805,7 @@ def robot_stop(
 ) -> None:
     """Stop a QNX virtual robot without deleting its disk."""
     try:
-        _qnx_command(robot_id, "--stop")
+        _stop_guest(robot_id)
         typer.echo(f"Stopped QNX virtual robot {robot_id}.")
     except CommandError as error:
         typer.echo(str(error), err=True)
@@ -679,6 +1844,271 @@ def robot_status(
     except CommandError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
+
+
+@robot_app.command("control")
+def robot_control(
+    robot_id: Annotated[str, typer.Argument(help="Configured QNX virtual robot ID.")],
+    simulation_motion: Annotated[
+        bool,
+        typer.Option(
+            "--simulation-motion",
+            help="Use a temporary permissive policy in this QEMU guest only.",
+        ),
+    ] = False,
+) -> None:
+    """Open an interactive terminal connected to the running Asteroid services."""
+    try:
+        config, workspace, image_workspace = _read_robot_config(robot_id)
+    except CommandError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+    if PACKAGE_MODE:
+        try:
+            _install_packaged_runtime(robot_id)
+        except (CommandError, OSError) as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from error
+    elif not (image_workspace / "output/disk-qemu.vmdk").is_file():
+        typer.echo(
+            f"QNX image is missing; build it with `asteroid image build --robot {robot_id}`.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    try:
+        hardware_adapter = _profile_adapter_id(config.profile)
+    except CommandError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+    supported_reference = (
+        config.profile_id == "unitree.h1.reference" and hardware_adapter == "mujoco.tcp"
+    ) or (
+        config.profile_id == "asteroid.humanoid.reference"
+        and hardware_adapter == "asteroid.virtual.reference"
+    )
+    if simulation_motion and not supported_reference:
+        typer.echo("Simulation motion is restricted to Asteroid reference profiles.", err=True)
+        raise typer.Exit(1)
+
+    supervisor: subprocess.Popen[str] | None = None
+    booted_here = False
+    simulation_policy: Path | None = None
+    address = ""
+    try:
+        if not PACKAGE_MODE:
+            _require_qnx_environment()
+        if PACKAGE_MODE:
+            previous_pid = _packaged_qemu_pid(image_workspace)
+        else:
+            pid_path = image_workspace / "output/qemu.pid"
+            try:
+                previous_pid = int(pid_path.read_text(encoding="ascii").strip())
+                os.kill(previous_pid, 0)
+            except (OSError, ValueError):
+                previous_pid = None
+
+        if previous_pid is None:
+            typer.echo("Starting the QNX virtual robot in QEMU...")
+            _boot_guest(robot_id)
+            booted_here = True
+        else:
+            typer.echo(f"Reusing running QEMU process {previous_pid}.")
+
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            try:
+                address = _robot_ip(robot_id)
+                break
+            except CommandError:
+                time.sleep(0.5)
+        if not address:
+            raise CommandError("Could not discover the QNX guest IP; check QEMU networking.")
+        _wait_for_guest_ssh(robot_id, address)
+        host_address = ""
+        if hardware_adapter == "mujoco.tcp":
+            host_address = _host_address_for_guest(address)
+            _wait_for_external_tcp(host_address, 7777, "MuJoCo test bridge")
+        elif hardware_adapter != "asteroid.virtual.reference":
+            raise CommandError(f"Unsupported hardware adapter: {hardware_adapter}")
+        if simulation_motion:
+            simulation_policy = _simulation_motion_policy(config, workspace)
+            typer.echo(
+                "SIMULATION ONLY: motion is enabled in this QEMU guest for this session. "
+                "This temporary policy must never be used on physical hardware."
+            )
+
+        typer.echo("Starting Asteroid Hardware, Safety, and built-in action services...")
+        supervisor = _start_qnx_services(
+            config,
+            address,
+            host_address,
+            simulation_policy,
+            hardware_adapter,
+        )
+        catalog = _wait_for_actions(robot_id, supervisor)
+        actions = ", ".join(action["id"] for action in catalog["actions"])
+        typer.echo(f"Asteroid ready: {catalog['robot_profile_id']} on QNX/QEMU.")
+        if hardware_adapter == "asteroid.virtual.reference":
+            typer.echo(
+                "VIRTUAL REFERENCE ONLY: joint and gripper state changes are immediate; "
+                "there is no physics, microphone, balance controller, or physical hardware."
+            )
+        typer.echo(f"Available built-in actions: {actions}")
+        if not simulation_motion:
+            typer.echo(
+                "Safety policy is fail-closed; motion requests will be rejected. "
+                "Use --simulation-motion only for this QEMU demo."
+            )
+        typer.echo(
+            "Commands: help, actions, status, wave [1-3], open, close, "
+            "gripper <meters> [duration_ms], ask <instruction>, listen, quit"
+        )
+
+        while True:
+            try:
+                line = input("asteroid> ").strip()
+            except EOFError:
+                break
+            if not line:
+                continue
+            pieces = line.split()
+            command, arguments = pieces[0].lower(), pieces[1:]
+            try:
+                if command in {"quit", "exit"}:
+                    break
+                if command == "help":
+                    typer.echo(
+                        "wave [1-3] | open | close | gripper <0.044-0.09m> "
+                        "[duration_ms] | ask <natural-language task> | "
+                        "listen (host microphone) | actions | status | quit"
+                    )
+                elif command == "actions":
+                    for action in catalog["actions"]:
+                        typer.echo(f"{action['id']}: {action['description']}")
+                elif command == "status":
+                    latest = _robot_action_catalog(robot_id)
+                    typer.echo(
+                        "QNX Action API healthy; active actions: "
+                        + ", ".join(action["id"] for action in latest["actions"])
+                    )
+                elif command == "wave":
+                    if len(arguments) > 1:
+                        raise CommandError("Usage: wave [repetitions 1-3]")
+                    repetitions = int(arguments[0]) if arguments else 1
+                    if not 1 <= repetitions <= 3:
+                        raise CommandError("Wave repetitions must be between 1 and 3.")
+                    _dispatch_cli_action(
+                        robot_id, "humanoid.wave", {"repetitions": repetitions}
+                    )
+                elif command in {"open", "close", "gripper"}:
+                    if command == "open":
+                        if arguments:
+                            raise CommandError("Usage: open")
+                        opening = 0.09
+                        duration_ms = 2500
+                    elif command == "close":
+                        if arguments:
+                            raise CommandError("Usage: close")
+                        opening = 0.044
+                        duration_ms = 2500
+                    else:
+                        if not 1 <= len(arguments) <= 2:
+                            raise CommandError("Usage: gripper <opening_meters> [duration_ms]")
+                        opening = float(arguments[0])
+                        duration_ms = int(arguments[1]) if len(arguments) == 2 else 2500
+                    if (not math.isfinite(opening) or not 0.044 <= opening <= 0.09 or
+                            not 100 <= duration_ms <= 60_000):
+                        raise CommandError(
+                            "Gripper bounds: opening 0.044-0.09 meters; duration 100-60000 ms."
+                        )
+                    _dispatch_cli_action(
+                        robot_id,
+                        "humanoid.gripper.set_opening",
+                        {"opening_meters": opening, "duration_ms": duration_ms},
+                    )
+                elif command == "ask":
+                    instruction = line[len(pieces[0]):].strip()
+                    if not instruction:
+                        raise CommandError("Usage: ask <natural-language task>")
+                    if not get_api_key(DEFAULT_GEMINI_PROVIDER):
+                        raise CommandError(
+                            "Gemini is not configured. Run `asteroid ai configure` first."
+                        )
+                    if hardware_adapter == "mujoco.tcp":
+                        try:
+                            with urllib.request.urlopen(
+                                "http://127.0.0.1:7780/health", timeout=1.0
+                            ) as response:
+                                health = json.loads(response.read())
+                        except (OSError, urllib.error.URLError, ValueError) as error:
+                            raise CommandError(
+                                "MuJoCo observation service is unavailable. Start "
+                                "`asteroid test mujoco` in another terminal."
+                            ) from error
+                        if not isinstance(health, dict) or health.get("status") != "healthy":
+                            raise CommandError(
+                                "MuJoCo observation service did not report healthy status. "
+                                "Restart it with `asteroid test mujoco`."
+                            )
+                    _run_gemini_request(
+                        config,
+                        address,
+                        instruction,
+                        observation_service=hardware_adapter == "mujoco.tcp",
+                    )
+                elif command == "listen":
+                    if arguments:
+                        raise CommandError("Usage: listen")
+                    if not get_api_key(DEFAULT_GEMINI_PROVIDER):
+                        raise CommandError(
+                            "Gemini is not configured. Run `asteroid ai configure` first."
+                        )
+                    audio_bytes = _capture_microphone_audio()
+                    _run_gemini_request(
+                        config,
+                        address,
+                        "Interpret the spoken instruction and select at most one "
+                        "available bounded Asteroid action.",
+                        observation_service=hardware_adapter == "mujoco.tcp",
+                        audio_bytes=audio_bytes,
+                        speak_result=True,
+                    )
+                else:
+                    raise CommandError(f"Unknown command {command!r}. Type 'help' for commands.")
+            except (CommandError, ValueError, CredentialStoreError) as error:
+                typer.echo(f"asteroid: {error}", err=True)
+    except (CommandError, OSError, CredentialStoreError) as error:
+        typer.echo(f"asteroid: {error}", err=True)
+        raise typer.Exit(1) from error
+    except KeyboardInterrupt:
+        typer.echo("\nStopping Asteroid control session.")
+    finally:
+        if supervisor is not None:
+            if supervisor.poll() is None and supervisor.stdin is not None:
+                try:
+                    supervisor.stdin.write("stop\n")
+                    supervisor.stdin.flush()
+                    supervisor.stdin.close()
+                    supervisor.wait(timeout=12)
+                except (BrokenPipeError, OSError, subprocess.TimeoutExpired):
+                    supervisor.terminate()
+                    try:
+                        supervisor.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        supervisor.kill()
+                        supervisor.wait()
+        if address:
+            try:
+                _cleanup_control_files(robot_id)
+            except CommandError as error:
+                typer.echo(f"Could not remove temporary QNX session files: {error}", err=True)
+        if booted_here:
+            try:
+                _stop_guest(robot_id)
+            except CommandError as error:
+                typer.echo(f"Could not stop QEMU guest cleanly: {error}", err=True)
+        if simulation_policy is not None:
+            simulation_policy.unlink(missing_ok=True)
 
 
 @robot_app.command("actions")
@@ -726,9 +2156,26 @@ def robot_reset(
         config, workspace, _ = _read_robot_config(robot_id)
         if Path(config.ssh_public_key).is_file() is False:
             raise CommandError(f"SSH public key does not exist: {config.ssh_public_key}")
-        if (workspace / "image").is_dir():
-            _qnx_command(robot_id, "--stop")
-        _image_build(robot_id)
+        if PACKAGE_MODE:
+            _stop_guest(robot_id)
+            output = workspace / "image/output"
+            for name in (
+                "disk-qemu",
+                "disk-qemu.vmdk",
+                "disk-asteroid.qcow2",
+                "ifs.bin",
+                "runtime.json",
+                "ssh_host_ed25519_key.pub",
+                "qemu.pid",
+                "qemu.out",
+                "serial.sock",
+            ):
+                (output / name).unlink(missing_ok=True)
+            _install_packaged_runtime(robot_id)
+        else:
+            if (workspace / "image").is_dir():
+                _qnx_command(robot_id, "--stop")
+            _image_build(robot_id)
         typer.echo(f"Rebuilt clean image for virtual robot {robot_id} at {workspace / 'image'}")
     except CommandError as error:
         typer.echo(str(error), err=True)
@@ -738,10 +2185,22 @@ def robot_reset(
 @image_app.command("build")
 def image_build(
     robot_id: Annotated[str, typer.Option("--robot", help="Existing virtual robot ID.")],
+    release_template: Annotated[
+        bool,
+        typer.Option(
+            "--release-template",
+            help="Build a key-neutral QNX image for the Debian package builder.",
+        ),
+    ] = False,
 ) -> None:
     """Build the QNX deployment and an isolated QEMU image for a virtual robot."""
     try:
-        image_workspace = _image_build(robot_id)
+        if PACKAGE_MODE and not (ROOT / "CMakeLists.txt").is_file():
+            raise CommandError(
+                "Building or customizing QNX images requires an Asteroid source "
+                "checkout and an initialized, licensed QNX SDP environment."
+            )
+        image_workspace = _image_build(robot_id, release_template=release_template)
         typer.echo(f"Built QNX image for {robot_id}: {image_workspace / 'output/disk-qemu.vmdk'}")
         typer.echo("Boot it with `asteroid robot boot " + robot_id + "`.")
     except (CommandError, OSError) as error:

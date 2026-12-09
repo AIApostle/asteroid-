@@ -602,7 +602,7 @@ int main(int argc, char** argv) {
         while (!command.empty() && (command.back() == '\n' || command.back() == '\r')) {
             command.pop_back();
         }
-
+//terminal user interface we would implement that, and check if qnx actually work
         if (command == "status") {
             asteroid::ipc::Response response{};
             if (!asteroid::ipc::send_request(asteroid::ipc::Operation::health, "", response,

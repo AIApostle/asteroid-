@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 from types import SimpleNamespace
@@ -135,6 +136,36 @@ def test_builtin_action_response_rejects_out_of_range_values() -> None:
         vla.validate_response(response, _action_request())
 
 
+def test_vla_accepts_only_bounded_16khz_pcm_audio() -> None:
+    request = _action_request()
+    request["audio"] = {
+        "mime_type": "audio/pcm;rate=16000",
+        "data_base64": base64.b64encode(b"\x00\x00" * 1600).decode("ascii"),
+    }
+
+    assert vla.validate_request(request)["audio"]["mime_type"] == "audio/pcm;rate=16000"
+
+    request["audio"]["mime_type"] = "audio/wav"
+    with pytest.raises(vla.VLAError, match="16 kHz PCM"):
+        vla.validate_request(request)
+
+    request["audio"] = {
+        "mime_type": "audio/pcm;rate=16000",
+        "data_base64": "not-base64",
+    }
+    with pytest.raises(vla.VLAError, match="invalid"):
+        vla.validate_request(request)
+
+    request["audio"] = {
+        "mime_type": "audio/pcm;rate=16000",
+        "data_base64": base64.b64encode(
+            b"\x00\x00" * (vla.MAX_AUDIO_BYTES // 2 + 1)
+        ).decode("ascii"),
+    }
+    with pytest.raises(vla.VLAError, match="30 seconds"):
+        vla.validate_request(request)
+
+
 def test_vla_rejects_unknown_request_and_response_fields() -> None:
     request = _action_request()
     request["robot"].pop("available_actions")
@@ -230,6 +261,7 @@ class FakeLiveSession:
         self.function_call = function_call
         self.sent_content: Any = None
         self.sent_tool_response: Any = None
+        self.sent_realtime_inputs: list[dict[str, Any]] = []
 
     async def __aenter__(self) -> FakeLiveSession:
         return self
@@ -242,6 +274,9 @@ class FakeLiveSession:
 
     async def send_tool_response(self, **kwargs: Any) -> None:
         self.sent_tool_response = kwargs
+
+    async def send_realtime_input(self, **kwargs: Any) -> None:
+        self.sent_realtime_inputs.append(kwargs)
 
     async def receive(self) -> Any:
         yield SimpleNamespace(
@@ -333,6 +368,73 @@ def test_gemini_live_adapter_uses_blocking_action_proposal_and_validates_result(
     assert all(item["behavior"] == "BLOCKING" for item in declarations)
     response = session.sent_tool_response["function_responses"][0].kwargs
     assert response["response"]["motion_executed"] is False
+
+
+def test_gemini_live_adapter_streams_validated_audio_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arguments = {
+        "action_id": "humanoid.wave",
+        "arguments": {"repetitions": 1},
+        "confidence": 0.9,
+        "explanation": "A bounded wave is available.",
+    }
+    session = FakeLiveSession(
+        SimpleNamespace(name="propose_action", args=arguments, id="call-audio")
+    )
+    captured: dict[str, Any] = {}
+
+    class FakeLive:
+        def connect(self, *, model: str, config: Any) -> FakeLiveSession:
+            captured["model"] = model
+            captured["config"] = config
+            return session
+
+    class FakeAsyncClient:
+        live = FakeLive()
+
+        async def aclose(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.aio = FakeAsyncClient()
+
+    fake_genai = SimpleNamespace(
+        Client=FakeClient,
+        errors=SimpleNamespace(APIError=type("FakeAPIError", (Exception,), {})),
+    )
+    monkeypatch.setattr(vla, "_load_google_genai", lambda: (fake_genai, FakeLiveTypes))
+    monkeypatch.setattr(vla, "get_api_key", lambda _provider_id: "mock-key")
+    provider = vla.load_registry(vla.DEFAULT_REGISTRY)["providers"][0]
+    request = _action_request()
+    pcm = b"\x01\x00" * 1600
+    request["audio"] = {
+        "mime_type": "audio/pcm;rate=16000",
+        "data_base64": base64.b64encode(pcm).decode("ascii"),
+    }
+
+    result = vla.call_provider(provider, request, timeout=7)
+
+    assert result["action_id"] == "humanoid.wave"
+    assert session.sent_content["turn_complete"] is False
+    assert session.sent_realtime_inputs[0]["audio"].kwargs == {
+        "data": pcm,
+        "mime_type": "audio/pcm;rate=16000",
+    }
+    assert session.sent_realtime_inputs[1] == {"audio_stream_end": True}
+
+
+def test_audio_request_requires_gemini_live_provider() -> None:
+    request = _action_request()
+    request["audio"] = {
+        "mime_type": "audio/pcm;rate=16000",
+        "data_base64": base64.b64encode(b"\x00\x00" * 1600).decode("ascii"),
+    }
+    provider = {"adapter": "google-gemini-er"}
+
+    with pytest.raises(vla.VLAError, match="Gemini Live"):
+        vla.call_provider(provider, request, timeout=7)
 
 
 def test_gemini_live_adapter_requires_keyring_credential(

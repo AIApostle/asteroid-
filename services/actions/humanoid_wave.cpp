@@ -47,9 +47,11 @@ bool reference_profile_is_simulation(const char* path) {
     if (!input.read(contents.data(), static_cast<std::streamsize>(size))) return false;
     asteroid::json::RobotProfileContract profile{};
     std::string error;
-    return asteroid::json::read_robot_profile(contents, profile, error) &&
-           profile.robot_id == "unitree.h1.reference" &&
-           profile.adapter_id == "mujoco.tcp";
+    if (!asteroid::json::read_robot_profile(contents, profile, error)) return false;
+    return (profile.robot_id == "unitree.h1.reference" &&
+            profile.adapter_id == "mujoco.tcp") ||
+           (profile.robot_id == "asteroid.humanoid.reference" &&
+            profile.adapter_id == "asteroid.virtual.reference");
 }
 
 bool copy_string(const char* source, std::size_t capacity, std::string& value) {
