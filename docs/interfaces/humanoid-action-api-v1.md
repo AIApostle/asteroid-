@@ -1,21 +1,24 @@
 # Built-in humanoid action API v1
 
-**Status:** H1 MuJoCo prototype; QNX cross-build and QEMU action checks passed
+**Status:** Simulation-only prototype; physical robot actions are unsupported
 
-This API exposes high-level actions compiled into Asteroid. Actions are not
-installable packages. The model receives only actions that match the selected
-robot profile and whose QNX action service is running.
+This API exposes Asteroid-owned actions and bounded gestures declared in a
+simulation robot profile. Actions are not installable packages. The model
+receives only actions that match the selected profile and whose QNX service is
+running.
 
 ## Initial profile and actions
 
-The first implementation is restricted to the `unitree.h1.reference` profile
-using the `mujoco.tcp` adapter. Action services refuse to start with another
-profile or adapter. No physical humanoid adapter is supported.
+Built-in wave and gripper actions are restricted to the reference H1 MuJoCo
+profile. Profile-defined gestures are accepted only for `mujoco.tcp` and
+`asteroid.virtual.reference`; a profile with any other adapter cannot contain
+these actions. No physical humanoid adapter is supported.
 
 | Action ID | Required profile capabilities | Arguments |
 |---|---|---|
 | `humanoid.wave` | `joint_state_feedback@1`, `motion.request@1`; left shoulder pitch and elbow joints | `{"repetitions": 1..3}` |
 | `humanoid.gripper.set_opening` | `gripper@1`, `gripper.command@1`; profile gripper joints | `{"opening_meters": 0.044..0.09, "duration_ms": 100..60000}` |
+| `humanoid.wave.right`, `humanoid.arms.raise`, `humanoid.arms.open`, `humanoid.arms.tuck` | Profile-declared joints plus `joint_state_feedback@1` and `motion.request@1` | `{}` |
 
 The wave action changes only the left shoulder pitch and elbow by a small,
 fixed offset from measured state, then requests return to that measured pose.
@@ -24,6 +27,13 @@ The gripper bounds match the reference H1 Safety policy. Every motion request
 is submitted to the deterministic Safety Service; Safety rejection fails the
 action.
 
+The four profile gestures use small, fixed joint offsets (at most 0.2 radians
+per joint), affect up to four declared joints, run for 1–15 seconds, and return
+to the measured starting pose. Developers may add gestures to a simulation
+profile with `motion_actions`; they are not generic joint-control commands.
+These gestures do not implement walking, balance, grasp planning, or a
+robot-specific controller.
+
 ## QNX service configuration
 
 Add these services after Hardware and Safety in the Supervisor configuration:
@@ -31,6 +41,7 @@ Add these services after Hardware and Safety in the Supervisor configuration:
 ```text
 service action-wave asteroid.action.wave asteroid-action-wave /data/asteroid/bin/asteroid_humanoid_wave_action hardware,safety never asteroid-action-wave 0 /etc/asteroid/robot_profile.json
 service action-gripper asteroid.action.gripper asteroid-action-gripper /data/asteroid/bin/asteroid_gripper_action hardware,safety never asteroid-action-gripper 0 /etc/asteroid/robot_profile.json
+service action-profile-motion asteroid.action.profile-motion asteroid-action-profile-motion /data/asteroid/bin/asteroid_profile_motion_action hardware,safety never asteroid-action-profile-motion 0 /etc/asteroid/robot_profile.json
 ```
 
 The QEMU prototype authorizes requests from the root-owned host CLI identity
@@ -59,6 +70,6 @@ controller for the proposed action, appropriate E-stop/enable feedback,
 independent hardware watchdog behavior, and hardware-specific Safety limits.
 
 Actions are built into Asteroid, profile-aware, and guarded by deterministic
-Safety; they are not user-installed packages. QEMU confirmed the action catalog,
-default-policy E-stop rejection, and a bounded gripper action under a temporary
-simulation-only policy. Fault-path and physical hardware validation remain open.
+Safety; they are not user-installed packages. Profile gestures remain
+simulation-only. QEMU action execution and physical hardware validation must
+be verified separately; no hardware readiness is implied by a catalog entry.

@@ -87,6 +87,59 @@ def read_profile(path: Path) -> tuple[dict[str, Any], Path | None]:
         gap = profile.get("gripper_nominal_gap_m")
         if isinstance(gap, bool) or not isinstance(gap, (float, int)) or not math.isfinite(gap) or gap < 0:
             raise ProfileError("a gripper profile needs a finite non-negative gripper_nominal_gap_m")
+    motion_actions = profile.get("motion_actions", [])
+    if not isinstance(motion_actions, list) or len(motion_actions) > 16:
+        raise ProfileError("motion_actions must be an array of at most 16 simulation gestures")
+    if motion_actions and adapter["id"] not in {"mujoco.tcp", "asteroid.virtual.reference"}:
+        raise ProfileError(
+            "profile-defined motion_actions are simulation-only; physical robots need "
+            "a robot-specific action service and hardware validation"
+        )
+    if motion_actions and not {
+        ("joint_state_feedback", 1),
+        ("motion.request", 1),
+    }.issubset(parsed_capabilities):
+        raise ProfileError(
+            "profile-defined motion_actions require joint_state_feedback@1 and motion.request@1"
+        )
+    action_ids: set[str] = set()
+    for action in motion_actions:
+        if not isinstance(action, dict):
+            raise ProfileError("each motion action must be an object")
+        allowed_action_keys = {"id", "description", "duration_ms", "joint_offsets"}
+        if set(action) != allowed_action_keys:
+            raise ProfileError("motion action fields must be id, description, duration_ms, and joint_offsets")
+        action_id = action["id"]
+        description = action["description"]
+        duration = action["duration_ms"]
+        offsets = action["joint_offsets"]
+        if (not isinstance(action_id, str) or
+                not re.fullmatch(r"humanoid\.[a-z][a-z0-9._-]{0,54}", action_id) or
+                action_id in {"humanoid.wave", "humanoid.gripper.set_opening"} or
+                action_id in action_ids):
+            raise ProfileError("motion action IDs must be unique humanoid.* identifiers")
+        action_ids.add(action_id)
+        if not isinstance(description, str) or not 1 <= len(description) <= 200:
+            raise ProfileError("motion action descriptions must contain 1–200 characters")
+        if (isinstance(duration, bool) or not isinstance(duration, int) or
+                not 1000 <= duration <= 15000):
+            raise ProfileError("motion action duration_ms must be between 1000 and 15000")
+        if not isinstance(offsets, list) or not 1 <= len(offsets) <= 4:
+            raise ProfileError("motion action joint_offsets must contain 1–4 joints")
+        offset_joints: set[str] = set()
+        for offset in offsets:
+            if not isinstance(offset, dict) or set(offset) != {"joint", "offset_rad"}:
+                raise ProfileError("each joint offset must contain only joint and offset_rad")
+            joint = offset["joint"]
+            radians = offset["offset_rad"]
+            if not isinstance(joint, str) or joint not in controlled:
+                raise ProfileError("motion action joints must be declared in controlled_joints")
+            if joint in offset_joints:
+                raise ProfileError("motion action repeats a joint")
+            offset_joints.add(joint)
+            if (isinstance(radians, bool) or not isinstance(radians, (int, float)) or
+                    not math.isfinite(radians) or radians == 0 or abs(radians) > 0.2):
+                raise ProfileError("motion action offsets must be finite and within +/-0.2 radians")
     model = profile.get("model")
     if model is not None and (not isinstance(model, str) or not model):
         raise ProfileError("model must be a non-empty path when provided")

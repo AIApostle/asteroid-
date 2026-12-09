@@ -89,6 +89,7 @@ def test_platform_services_config_connects_qnx_to_host_mujoco() -> None:
     assert "--policy /tmp/asteroid-safety-policy.conf" in config
     assert "asteroid_humanoid_wave_action" in config
     assert "asteroid_gripper_action" in config
+    assert "asteroid_profile_motion_action" in config
 
 
 def test_virtual_services_config_does_not_depend_on_mujoco() -> None:
@@ -100,6 +101,7 @@ def test_virtual_services_config_does_not_depend_on_mujoco() -> None:
     assert "asteroid_hardware_service" not in config
     assert "7777" not in config
     assert "--policy /tmp/asteroid-safety-policy-reference-only.conf" in config
+    assert "asteroid_profile_motion_action" in config
 
 
 def test_microphone_capture_uses_mono_16khz_pcm(
@@ -633,6 +635,8 @@ def test_start_creates_reference_workspace_builds_and_opens_cli(
     robot_root = tmp_path / "robots"
     built: list[str] = []
     opened: list[tuple[str, bool]] = []
+    events: list[str] = []
+    saved_key: str | None = None
 
     def fake_run(args: list[str], **kwargs: object) -> main.subprocess.CompletedProcess[str]:
         del kwargs
@@ -643,21 +647,31 @@ def test_start_creates_reference_workspace_builds_and_opens_cli(
         )
         return main.subprocess.CompletedProcess(args, 0, "", "")
 
+    def fake_setup_gui(provider_id: str) -> None:
+        nonlocal saved_key
+        assert provider_id == main.DEFAULT_GEMINI_PROVIDER
+        events.append("setup")
+        saved_key = "saved-test-key"
+
     monkeypatch.setattr(main, "ROBOT_ROOT", robot_root)
     monkeypatch.setattr(main, "_run", fake_run)
     monkeypatch.setattr(main, "_validate_profile_pair", lambda *_args: None)
+    monkeypatch.setattr(main, "get_api_key", lambda _provider_id: saved_key)
+    monkeypatch.setattr(main, "run_setup_gui", fake_setup_gui)
     monkeypatch.setattr(main, "_image_build", lambda robot_id: built.append(robot_id))
     monkeypatch.setattr(
         main,
         "robot_control",
-        lambda robot_id, simulation_motion: opened.append(
-            (robot_id, simulation_motion)
+        lambda robot_id, simulation_motion: (
+            events.append("control"),
+            opened.append((robot_id, simulation_motion)),
         ),
     )
 
     result = runner.invoke(main.app, ["start"])
 
     assert result.exit_code == 0, result.output
+    assert events == ["setup", "control"]
     assert built == ["asteroid-dev"]
     assert opened == [("asteroid-dev", True)]
     saved = json.loads(
@@ -666,6 +680,50 @@ def test_start_creates_reference_workspace_builds_and_opens_cli(
     assert saved["robot_profile_id"] == "asteroid.humanoid.reference"
     assert (robot_root / "asteroid-dev/id_ed25519").is_file()
     assert (robot_root / "asteroid-dev/id_ed25519.pub").is_file()
+
+
+def test_start_cancels_if_first_run_gemini_setup_is_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    robot_root = tmp_path / "robots"
+    monkeypatch.setattr(main, "ROBOT_ROOT", robot_root)
+    monkeypatch.setattr(main, "get_api_key", lambda _provider_id: None)
+    monkeypatch.setattr(main, "run_setup_gui", lambda _provider_id: None)
+
+    result = runner.invoke(main.app, ["start"])
+
+    assert result.exit_code == 1
+    assert "No Gemini API key was saved" in result.output
+    assert not robot_root.exists()
+
+
+@pytest.mark.parametrize("update_key", [False, True])
+def test_start_offers_to_update_an_existing_gemini_key(
+    monkeypatch: pytest.MonkeyPatch, update_key: bool
+) -> None:
+    prompts: list[tuple[str, bool]] = []
+    opened: list[str] = []
+    monkeypatch.setattr(main, "get_api_key", lambda _provider_id: "saved-test-key")
+    monkeypatch.setattr(
+        main.sys, "stdin", SimpleNamespace(isatty=lambda: True)
+    )
+    monkeypatch.setattr(
+        main.typer,
+        "confirm",
+        lambda message, default: prompts.append((message, default)) or update_key,
+    )
+    monkeypatch.setattr(
+        main,
+        "run_setup_gui",
+        lambda provider_id: opened.append(provider_id),
+    )
+
+    main._ensure_gemini_configured_for_start()
+
+    assert prompts == [
+        ("Gemini is already configured. Update the API key now?", False)
+    ]
+    assert opened == ([main.DEFAULT_GEMINI_PROVIDER] if update_key else [])
 
 
 def test_existing_robot_config_resolves_moved_mujoco_profile_paths(

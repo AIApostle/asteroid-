@@ -4,6 +4,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 from keyring.backend import KeyringBackend
+from keyring.backends.chainer import ChainerBackend
 
 from asteroid_cli import ai_config, setup_gui
 
@@ -42,6 +43,60 @@ def test_store_api_key_uses_operating_system_credential_manager(
     ai_config.store_api_key("test.provider", "  mock-key  ")
 
     assert saved == [(ai_config.CREDENTIAL_SERVICE, "test.provider", "mock-key")]
+
+
+def test_store_api_key_accepts_a_chainer_of_os_keyrings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved: list[tuple[str, str, str]] = []
+    module = _fake_keyring(set_password=lambda *args: saved.append(args))
+    secret_service = module.get_keyring()
+    libsecret_type = type(
+        "LibsecretKeyring",
+        (KeyringBackend,),
+        {
+            "__module__": "keyring.backends.libsecret",
+            "set_password": lambda _self, *args: saved.append(args),
+            "get_password": lambda _self, *_args: None,
+        },
+    )
+    chainer_type = type(
+        "TestChainerBackend",
+        (ChainerBackend,),
+        {
+            "__module__": "keyring.backends.chainer",
+            "backends": property(
+                lambda _self: [secret_service, libsecret_type()]
+            ),
+        },
+    )
+    setattr(module, "get_keyring", lambda: chainer_type())
+    monkeypatch.setattr(ai_config, "keyring", module)
+
+    ai_config.store_api_key("test.provider", "mock-key")
+
+    assert saved == [(ai_config.CREDENTIAL_SERVICE, "test.provider", "mock-key")]
+
+
+def test_store_api_key_rejects_chainer_with_file_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _fake_keyring()
+    secret_service = module.get_keyring()
+    file_type = type("FileKeyring", (), {"__module__": "keyrings.alt.file"})
+    chainer_type = type(
+        "TestChainerBackend",
+        (ChainerBackend,),
+        {
+            "__module__": "keyring.backends.chainer",
+            "backends": property(lambda _self: [secret_service, file_type()]),
+        },
+    )
+    setattr(module, "get_keyring", lambda: chainer_type())
+    monkeypatch.setattr(ai_config, "keyring", module)
+
+    with pytest.raises(ai_config.CredentialStoreError, match="file-based"):
+        ai_config.store_api_key("test.provider", "mock-key")
 
 
 def test_store_api_key_rejects_empty_key(

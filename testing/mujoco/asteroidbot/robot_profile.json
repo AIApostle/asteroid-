@@ -33,6 +33,46 @@
     "left_shoulder_pitch", "left_shoulder_roll", "left_shoulder_yaw", "left_elbow",
     "right_shoulder_pitch", "right_shoulder_roll", "right_shoulder_yaw", "right_elbow"
   ],
+  "motion_actions": [
+    {
+      "id": "humanoid.wave.right",
+      "description": "Gently raise and return the right arm.",
+      "duration_ms": 5000,
+      "joint_offsets": [
+        {"joint": "right_shoulder_pitch", "offset_rad": 0.12},
+        {"joint": "right_elbow", "offset_rad": 0.12}
+      ]
+    },
+    {
+      "id": "humanoid.arms.raise",
+      "description": "Gently raise and return both arms.",
+      "duration_ms": 5000,
+      "joint_offsets": [
+        {"joint": "left_shoulder_pitch", "offset_rad": 0.12},
+        {"joint": "right_shoulder_pitch", "offset_rad": 0.12},
+        {"joint": "left_elbow", "offset_rad": 0.12},
+        {"joint": "right_elbow", "offset_rad": 0.12}
+      ]
+    },
+    {
+      "id": "humanoid.arms.open",
+      "description": "Gently open both arms and return them.",
+      "duration_ms": 5000,
+      "joint_offsets": [
+        {"joint": "left_shoulder_roll", "offset_rad": 0.12},
+        {"joint": "right_shoulder_roll", "offset_rad": -0.12}
+      ]
+    },
+    {
+      "id": "humanoid.arms.tuck",
+      "description": "Gently bend both elbows and return them.",
+      "duration_ms": 5000,
+      "joint_offsets": [
+        {"joint": "left_elbow", "offset_rad": 0.12},
+        {"joint": "right_elbow", "offset_rad": 0.12}
+      ]
+    }
+  ],
   "gripper_joints": ["left_gripper_left", "left_gripper_right"],
   "gripper_nominal_gap_m": 0.044
 }

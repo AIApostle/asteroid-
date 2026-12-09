@@ -32,10 +32,12 @@ service hardware asteroid.hardware asteroid-hardware /data/asteroid/bin/asteroid
 service safety asteroid.safety asteroid-safety /data/asteroid/bin/asteroid_safety_service hardware never --policy /etc/asteroid/safety_policy.conf --profile /etc/asteroid/robot_profile.json --identity-policy /etc/asteroid/identities.conf
 service action-wave asteroid.action.wave asteroid-action-wave /data/asteroid/bin/asteroid_humanoid_wave_action hardware,safety never asteroid-action-wave 0 /etc/asteroid/robot_profile.json
 service action-gripper asteroid.action.gripper asteroid-action-gripper /data/asteroid/bin/asteroid_gripper_action hardware,safety never asteroid-action-gripper 0 /etc/asteroid/robot_profile.json
+service action-profile-motion asteroid.action.profile-motion asteroid-action-profile-motion /data/asteroid/bin/asteroid_profile_motion_action hardware,safety never asteroid-action-profile-motion 0 /etc/asteroid/robot_profile.json
 ```
 
-The two `action-*` services are the built-in H1 MuJoCo action prototype
-described by [humanoid-action-api-v1.md](humanoid-action-api-v1.md).
+The wave and gripper services are the built-in reference actions. The
+profile-motion service runs only fixed, bounded gestures from a simulation
+profile, as described by [humanoid-action-api-v1.md](humanoid-action-api-v1.md).
 
 Replace `<mujoco-host>` with the host address reachable from the QNX guest; it
 is a documentation placeholder, not a literal accepted argument. Service

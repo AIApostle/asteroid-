@@ -1,15 +1,21 @@
 # Asteroid
 
-Asteroid is the integrated humanoid platform built on QNX: the licensed QNX
-base OS runs Asteroid's runtime, hardware abstraction, Safety, actions, and
-host-side developer CLI. QNX remains the underlying operating system; Asteroid
-provides the robotics platform above it. It bridges
-supported robot hardware and model providers through Asteroid-owned,
-profile-aware actions and deterministic Safety. It is not an agent framework,
-skills system, or action marketplace. See the [product requirements](PRD.md),
+Asteroid is an early-stage robotics platform for humanoids, designed to run on
+QNX. It adds robot profiles, supervised services, hardware interfaces,
+profile-aware actions, a deterministic Safety layer, and host-side developer
+tools above the underlying operating system. AI providers can propose actions,
+but Asteroid's action catalog and Safety checks remain in control.
+
+The current downloadable build is a **virtual reference**, not a physical
+humanoid operating system: it boots a prebuilt QNX x86_64 image in QEMU. QNX
+itself is licensed software supplied by the vendor; this repository contains
+Asteroid's QNX-targeted code and image/build configuration, not the QNX kernel
+source or vendor SDK. Asteroid does not yet include a production robot adapter,
+validated walking or balance controller, or hardware safety certification.
+
+For product scope and design decisions, see the [product requirements](PRD.md),
 [technical contract](TECH.md), [Decision 0009](docs/decisions/0009-humanoid-platform-actions.md),
-and [Decision 0010](docs/decisions/0010-separate-mujoco-test-fixture.md) for
-the test-fixture boundary.
+and [Decision 0010](docs/decisions/0010-separate-mujoco-test-fixture.md).
 
 ## Current implementation
 
@@ -21,6 +27,69 @@ or default QNX build. `asteroid start` runs a no-MuJoCo, virtual QNX reference
 profile; optional CLI voice uses the host microphone and local TTS. The default
 H1 Safety policy remains fail-closed. No physical humanoid adapter, walking,
 balance, robot-mounted audio, or production-ready autonomy is claimed.
+
+## First-time setup on Ubuntu
+
+The Ubuntu x86_64 installer includes the Asteroid CLI and a prebuilt QNX/QEMU
+reference image. You do not need the QNX SDK to use this packaged reference.
+Download the `.deb`, open a terminal in its download directory, and install it:
+
+```sh
+sudo apt install ./asteroid_0.1.0_amd64.deb
+asteroid setup
+asteroid start
+```
+
+Replace the example package name with the version you downloaded. The
+`asteroid setup` command checks the host tools, bundled image, and KVM access;
+it does not boot the guest or configure Gemini.
+
+On the first `asteroid start`, a masked Gemini setup window opens before QNX
+boots. Enter the API key, optionally test the connection, and choose **Save key
+securely**. The key is stored in the desktop's operating-system credential
+manager, not in a project file or the QNX image. Asteroid proceeds only after
+the key has been saved. Closing the window without saving cancels startup.
+
+On later starts, Asteroid detects the saved key and asks whether you want to
+update it; the default is **No**. You can also open the setup window manually
+with `asteroid ai configure`. `asteroid ai status` reports whether a key exists
+without printing it.
+
+At the `asteroid>` prompt, use:
+
+```text
+help
+actions
+status
+wave
+open
+close
+ask wave once
+quit
+```
+
+`ask` sends an instruction to Gemini, which proposes an available high-level
+Asteroid action. It does not send arbitrary motor commands. The packaged
+virtual reference has no humanoid physics, balance controller, real sensors, or
+physical actuators; its joint and gripper state changes are immediate.
+
+### Credential setup troubleshooting
+
+Asteroid stores credentials only in supported operating-system keyrings; it
+will not fall back to a plaintext file. On Ubuntu, run Asteroid as your normal
+desktop user inside the logged-in graphical session, not with `sudo`. A
+Secret-Service provider such as GNOME Keyring must be installed, running, and
+unlocked. If your desktop does not provide one, install the suggested packages:
+
+```sh
+sudo apt install libsecret-1-0 gnome-keyring
+```
+
+Then log out and back in so the desktop credential service starts, and check
+again with `asteroid ai status`. If you saw “No supported operating-system
+credential backend is active,” install the updated Asteroid package; older
+builds may reject the desktop's secure chained keyring backend. File-based
+keyrings are intentionally rejected.
 
 ## Build on Ubuntu
 
@@ -298,8 +367,11 @@ actions; the action service and Safety Service retain control. See the official
 [Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/),
 and [Gemini Robotics ER 2 page](https://deepmind.google/models/gemini-robotics/embodied-reasoning/).
 
-Use `asteroid ai configure` on the Ubuntu host or companion computer to enter
-the key in the masked setup window. `asteroid ai status` reports only whether a
+On the first `asteroid start`, Asteroid opens the masked setup window and
+requires a Gemini API key to be saved in the OS credential manager before it
+boots QNX. On later starts, it asks whether you want to update the saved key;
+the default is to keep it. `asteroid ai configure` remains available to open
+the setup window manually, and `asteroid ai status` reports only whether a
 credential exists. If secure OS credential storage is unavailable or locked,
 setup fails rather than falling back to plaintext. Rotate any API key pasted
 into a chat or other shared system before configuring it.
@@ -351,10 +423,8 @@ robot-specific validation. The `select` command switches providers, and `list`
 shows the active model/version. The provider API, model access limits, response
 shape, and safety boundary are in the
 [provider contract](docs/interfaces/vla-provider-api-v1.md).
-The host credential is saved, but live inference has not been verified because
-the setup window's connection test failed; its key-redacted diagnostic is
-needed to identify the cause. The setup window is a host-side credential
-onboarding step.
+Successful credential storage does not by itself validate end-to-end live
+inference; the setup window's connection test checks provider connectivity.
 
 The provider returns a structured action ID and arguments. Asteroid checks
 them against the active profile's built-in catalog and rejects actuator-level
@@ -387,15 +457,9 @@ certify them.
 
 ## Ubuntu installer and platform image provisioning
 
-The Ubuntu x86_64 Debian package contains the Asteroid host CLI and a prebuilt
-QNX/QEMU virtual reference image. End users do not need the QNX SDK to start
-that reference runtime:
-
-```sh
-sudo apt install ./asteroid_<version>_amd64.deb
-asteroid start
-asteroid ai configure  # optional
-```
+See [First-time setup on Ubuntu](#first-time-setup-on-ubuntu) for installing and
+running the packaged reference image. The package includes the host CLI and
+prebuilt QNX/QEMU image; the QNX SDK is only needed to build images from source.
 
 The packaged QNX runtime requires hardware virtualization with readable and
 writable `/dev/kvm`. Run `asteroid setup` to check availability. If your account

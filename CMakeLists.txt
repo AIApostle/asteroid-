@@ -138,13 +138,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     target_link_libraries(asteroid_gripper_action PRIVATE asteroid_qnx_ipc
         asteroid_common)
 
+    add_executable(asteroid_profile_motion_action
+        services/actions/profile_motion.cpp)
+    target_include_directories(asteroid_profile_motion_action PRIVATE core/ipc/include
+        core/common/include services/hardware/include services/safety/include)
+    target_link_libraries(asteroid_profile_motion_action PRIVATE asteroid_qnx_ipc
+        asteroid_common)
+
     install(TARGETS asteroid_ipc_server asteroid_ipc_client asteroid_supervisor
             asteroid_guardian
             asteroid_hardware_probe
             asteroid_safety_service asteroid_safety_probe
             asteroid_virtual_hardware_service
             asteroid_actionctl asteroid_humanoid_wave_action
-            asteroid_gripper_action
+            asteroid_gripper_action asteroid_profile_motion_action
         RUNTIME DESTINATION data/asteroid/bin
     )
     if(ASTEROID_ENABLE_MUJOCO_TEST_ADAPTER)
@@ -167,6 +174,10 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING AND NOT CMAKE_SYSTEM_NAME STREQUAL "QNX")
+    add_executable(asteroid_robot_profile_test tests/unit/robot_profile_test.cpp)
+    target_link_libraries(asteroid_robot_profile_test PRIVATE asteroid_common)
+    add_test(NAME robot_profile_validation COMMAND asteroid_robot_profile_test)
+
     add_executable(asteroid_hardware_contract_test tests/unit/hardware_contract_test.cpp)
     target_link_libraries(asteroid_hardware_contract_test PRIVATE asteroid_hardware_contracts)
     add_test(NAME hardware_contracts COMMAND asteroid_hardware_contract_test)
@@ -198,6 +209,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         asteroid_identity_policy
         asteroid_supervisor_config
         asteroid_hello)
+    if(TARGET asteroid_robot_profile_test)
+        list(APPEND ASTEROID_BUILD_TARGETS asteroid_robot_profile_test)
+    endif()
     if(TARGET asteroid_virtual_reference_adapter_test)
         list(APPEND ASTEROID_BUILD_TARGETS asteroid_virtual_reference_adapter_test)
     endif()
@@ -216,7 +230,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             list(APPEND ASTEROID_BUILD_TARGETS asteroid_hardware_service)
         endif()
         list(APPEND ASTEROID_BUILD_TARGETS asteroid_actionctl
-             asteroid_humanoid_wave_action asteroid_gripper_action)
+             asteroid_humanoid_wave_action asteroid_gripper_action
+             asteroid_profile_motion_action)
     endif()
     foreach(target IN LISTS ASTEROID_BUILD_TARGETS)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)

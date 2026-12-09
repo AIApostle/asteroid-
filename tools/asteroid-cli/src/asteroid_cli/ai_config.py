@@ -4,12 +4,14 @@ from typing import Final
 
 import keyring
 from keyring.backend import KeyringBackend
+from keyring.backends.chainer import ChainerBackend
 from keyring.errors import KeyringError
 
 CREDENTIAL_SERVICE: Final = "asteroid-vla"
 DEFAULT_GEMINI_PROVIDER: Final = "google.gemini-robotics-er-2"
 SECURE_BACKEND_MODULES: Final = (
     "keyring.backends.SecretService",
+    "keyring.backends.libsecret",
     "keyring.backends.kwallet",
     "keyring.backends.macOS",
     "keyring.backends.Windows",
@@ -20,6 +22,18 @@ class CredentialStoreError(RuntimeError):
     """The operating-system credential store could not be used."""
 
 
+def _is_supported_backend(backend: KeyringBackend) -> bool:
+    if isinstance(backend, ChainerBackend):
+        children = backend.backends
+        return bool(children) and all(_is_supported_backend(child) for child in children)
+
+    backend_module = type(backend).__module__
+    return any(
+        backend_module == prefix or backend_module.startswith(prefix + ".")
+        for prefix in SECURE_BACKEND_MODULES
+    )
+
+
 def _secure_keyring() -> KeyringBackend:
     try:
         backend = keyring.get_keyring()
@@ -27,11 +41,7 @@ def _secure_keyring() -> KeyringBackend:
         raise CredentialStoreError(
             "The operating-system credential manager is unavailable."
         ) from error
-    backend_module = type(backend).__module__
-    if not isinstance(backend, KeyringBackend) or not any(
-        backend_module == prefix or backend_module.startswith(prefix + ".")
-        for prefix in SECURE_BACKEND_MODULES
-    ):
+    if not isinstance(backend, KeyringBackend) or not _is_supported_backend(backend):
         raise CredentialStoreError(
             "No supported operating-system credential backend is active. "
             "Configure Secret Service or another supported OS keyring; Asteroid "

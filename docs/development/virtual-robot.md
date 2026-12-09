@@ -18,8 +18,11 @@ out and back in if needed:
 ```sh
 sudo apt install ./asteroid_<version>_amd64.deb
 asteroid start
-asteroid ai configure  # optional
 ```
+
+Gemini setup is optional. For the desktop setup flow, install the suggested
+`python3-tk`, `libsecret-1-0`, and `gnome-keyring` packages, then run
+`asteroid ai configure`.
 
 For example, if needed, run `sudo usermod -aG kvm "$USER"` before logging out
 and back in.

@@ -1,6 +1,9 @@
 #include "asteroid/json.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <set>
 #include <utility>
 
@@ -89,6 +92,11 @@ public:
                     return false;
                 }
                 found_capabilities = true;
+            } else if (key == "motion_actions") {
+                if (!parse_motion_action_array(profile.motion_actions)) {
+                    error = error_.empty() ? "robot profile motion_actions are invalid" : error_;
+                    return false;
+                }
             } else if (!parse_value(1)) {
                 error = error_;
                 return false;
@@ -122,6 +130,12 @@ public:
             error = "robot profile needs identity, adapter, and controlled joint declarations";
             return false;
         }
+        if (!profile.motion_actions.empty() &&
+            profile.adapter_id != "mujoco.tcp" &&
+            profile.adapter_id != "asteroid.virtual.reference") {
+            error = "profile-defined motion actions are simulation-only";
+            return false;
+        }
         std::set<std::string> joint_names(profile.controlled_joints.begin(),
                                            profile.controlled_joints.end());
         if (joint_names.size() != profile.controlled_joints.size()) {
@@ -134,16 +148,44 @@ public:
                 return false;
             }
         }
+        std::set<std::string> action_ids;
+        for (const auto& action : profile.motion_actions) {
+            if (!action_ids.insert(action.id).second ||
+                action.id == "humanoid.wave" ||
+                action.id == "humanoid.gripper.set_opening") {
+                error = "robot profile repeats or overrides a built-in action ID";
+                return false;
+            }
+            for (const auto& joint_offset : action.joint_offsets) {
+                if (std::find(profile.controlled_joints.begin(),
+                              profile.controlled_joints.end(),
+                              joint_offset.joint_name) == profile.controlled_joints.end()) {
+                    error = "robot profile motion action names an uncontrolled joint";
+                    return false;
+                }
+            }
+        }
         bool has_gripper = false;
         bool has_gripper_command = false;
+        bool has_joint_state_feedback = false;
+        bool has_motion_request = false;
         for (const auto& capability : profile.capabilities) {
             if (capability.id == "gripper" && capability.interface_version == 1) has_gripper = true;
             if (capability.id == "gripper.command" && capability.interface_version == 1)
                 has_gripper_command = true;
+            if (capability.id == "joint_state_feedback" &&
+                capability.interface_version == 1) has_joint_state_feedback = true;
+            if (capability.id == "motion.request" &&
+                capability.interface_version == 1) has_motion_request = true;
         }
         if (has_gripper != !profile.gripper_joints.empty() ||
             (has_gripper_command && !has_gripper)) {
             error = "robot profile gripper joints and capabilities are inconsistent";
+            return false;
+        }
+        if (!profile.motion_actions.empty() &&
+            (!has_joint_state_feedback || !has_motion_request)) {
+            error = "profile-defined motion actions require joint_state_feedback@1 and motion.request@1";
             return false;
         }
         return true;
@@ -260,6 +302,183 @@ private:
         if (position_ >= input_.size() || input_[position_++] != ']')
             return fail("robot profile joint array is incomplete");
         return true;
+    }
+
+    bool parse_motion_action_array(
+        std::vector<RobotProfileContract::MotionAction>& actions) {
+        skip_space();
+        if (position_ >= input_.size() || input_[position_++] != '[')
+            return fail("robot profile motion_actions must be an array");
+        std::set<std::string> seen;
+        skip_space();
+        while (position_ < input_.size() && input_[position_] != ']') {
+            if (actions.size() >= 16)
+                return fail("robot profile has too many motion actions");
+            RobotProfileContract::MotionAction action{};
+            if (!parse_motion_action(action)) return false;
+            if (!seen.insert(action.id).second)
+                return fail("robot profile repeats a motion action ID");
+            actions.push_back(std::move(action));
+            skip_space();
+            if (position_ < input_.size() && input_[position_] == ',') {
+                ++position_;
+                skip_space();
+                if (position_ < input_.size() && input_[position_] == ']')
+                    return fail("robot profile motion_actions has a trailing comma");
+                continue;
+            }
+            break;
+        }
+        if (position_ >= input_.size() || input_[position_++] != ']')
+            return fail("robot profile motion_actions is incomplete");
+        return true;
+    }
+
+    bool parse_motion_action(RobotProfileContract::MotionAction& action) {
+        skip_space();
+        if (position_ >= input_.size() || input_[position_++] != '{')
+            return fail("robot profile motion action must be an object");
+        bool found_id = false;
+        bool found_description = false;
+        bool found_offsets = false;
+        bool found_duration = false;
+        std::set<std::string> keys;
+        skip_space();
+        while (position_ < input_.size() && input_[position_] != '}') {
+            std::string key;
+            if (!parse_string(&key) || !keys.insert(key).second)
+                return fail("robot profile motion action has a duplicate key");
+            skip_space();
+            if (position_ >= input_.size() || input_[position_++] != ':')
+                return fail("robot profile motion action is missing ':'");
+            skip_space();
+            if (key == "id") {
+                if (position_ >= input_.size() || input_[position_] != '"' ||
+                    !parse_string(&action.id))
+                    return fail("motion action id must be a string");
+                found_id = true;
+            } else if (key == "description") {
+                if (position_ >= input_.size() || input_[position_] != '"' ||
+                    !parse_string(&action.description))
+                    return fail("motion action description must be a string");
+                found_description = true;
+            } else if (key == "joint_offsets") {
+                if (!parse_joint_offsets(action.joint_offsets))
+                    return false;
+                found_offsets = true;
+            } else if (key == "duration_ms") {
+                if (!parse_positive_integer(action.duration_ms))
+                    return fail("motion action duration_ms must be a positive integer");
+                found_duration = true;
+            } else {
+                return fail("robot profile motion action contains an unknown field");
+            }
+            skip_space();
+            if (position_ < input_.size() && input_[position_] == ',') {
+                ++position_;
+                skip_space();
+                if (position_ < input_.size() && input_[position_] == '}')
+                    return fail("robot profile motion action has a trailing comma");
+                continue;
+            }
+            break;
+        }
+        if (position_ >= input_.size() || input_[position_++] != '}')
+            return fail("robot profile motion action is incomplete");
+        if (!found_id || !found_description || !found_offsets || !found_duration ||
+            !valid_motion_action_id(action.id) || action.description.empty() ||
+            action.description.size() > 200 ||
+            action.duration_ms < 1000 || action.duration_ms > 15000 ||
+            action.joint_offsets.empty()) {
+            return fail("motion action needs a valid ID, description, joints, and duration");
+        }
+        return true;
+    }
+
+    bool parse_joint_offsets(
+        std::vector<RobotProfileContract::MotionAction::JointOffset>& offsets) {
+        skip_space();
+        if (position_ >= input_.size() || input_[position_++] != '[')
+            return fail("motion action joint_offsets must be an array");
+        std::set<std::string> seen;
+        skip_space();
+        while (position_ < input_.size() && input_[position_] != ']') {
+            if (offsets.size() >= 4)
+                return fail("motion action may move at most four joints");
+            skip_space();
+            if (position_ >= input_.size() || input_[position_++] != '{')
+                return fail("motion action joint offset must be an object");
+            RobotProfileContract::MotionAction::JointOffset offset{};
+            bool found_joint = false;
+            bool found_offset = false;
+            std::set<std::string> keys;
+            skip_space();
+            while (position_ < input_.size() && input_[position_] != '}') {
+                std::string key;
+                if (!parse_string(&key) || !keys.insert(key).second)
+                    return fail("motion action joint offset has a duplicate key");
+                skip_space();
+                if (position_ >= input_.size() || input_[position_++] != ':')
+                    return fail("motion action joint offset is missing ':'");
+                skip_space();
+                if (key == "joint") {
+                    if (position_ >= input_.size() || input_[position_] != '"' ||
+                        !parse_string(&offset.joint_name))
+                        return fail("motion action joint must be a string");
+                    found_joint = true;
+                } else if (key == "offset_rad") {
+                    if (!parse_number(&offset.offset_rad) ||
+                        !std::isfinite(offset.offset_rad) ||
+                        offset.offset_rad == 0.0 ||
+                        std::abs(offset.offset_rad) > 0.2) {
+                        return fail("motion action offset_rad must be finite and within +/-0.2");
+                    }
+                    found_offset = true;
+                } else if (!parse_value(5)) {
+                    return false;
+                }
+                skip_space();
+                if (position_ < input_.size() && input_[position_] == ',') {
+                    ++position_;
+                    skip_space();
+                    if (position_ < input_.size() && input_[position_] == '}')
+                        return fail("motion action joint offset has a trailing comma");
+                    continue;
+                }
+                break;
+            }
+            if (position_ >= input_.size() || input_[position_++] != '}')
+                return fail("motion action joint offset is incomplete");
+            if (!found_joint || !found_offset || offset.joint_name.empty() ||
+                offset.joint_name.size() >= 32 ||
+                !seen.insert(offset.joint_name).second) {
+                return fail("motion action joints must be unique, named, and bounded");
+            }
+            offsets.push_back(std::move(offset));
+            skip_space();
+            if (position_ < input_.size() && input_[position_] == ',') {
+                ++position_;
+                skip_space();
+                if (position_ < input_.size() && input_[position_] == ']')
+                    return fail("motion action joint_offsets has a trailing comma");
+                continue;
+            }
+            break;
+        }
+        if (position_ >= input_.size() || input_[position_++] != ']')
+            return fail("motion action joint_offsets is incomplete");
+        return true;
+    }
+
+    static bool valid_motion_action_id(const std::string& id) {
+        constexpr std::string_view prefix = "humanoid.";
+        if (id.size() <= prefix.size() || id.size() > 64 ||
+            id.compare(0, prefix.size(), prefix) != 0) return false;
+        return std::all_of(id.begin(), id.end(), [](char character) {
+            return (character >= 'a' && character <= 'z') ||
+                   (character >= '0' && character <= '9') ||
+                   character == '.' || character == '_' || character == '-';
+        });
     }
 
     bool parse_capability_array(std::vector<RobotProfileContract::Capability>& capabilities) {
@@ -498,7 +717,8 @@ private:
                !(codepoint >= 0xd800 && codepoint <= 0xdfff) && codepoint <= 0x10ffff;
     }
 
-    bool parse_number() {
+    bool parse_number(double* value = nullptr) {
+        const std::size_t start = position_;
         if (input_[position_] == '-') ++position_;
         if (position_ >= input_.size()) return fail("JSON number is incomplete");
         if (input_[position_] == '0') {
@@ -521,6 +741,13 @@ private:
             const std::size_t start = position_;
             while (position_ < input_.size() && input_[position_] >= '0' && input_[position_] <= '9') ++position_;
             if (start == position_) return fail("JSON exponent has no digits");
+        }
+        if (value != nullptr) {
+            const std::string token(input_.substr(start, position_ - start));
+            char* end = nullptr;
+            *value = std::strtod(token.c_str(), &end);
+            if (end != token.c_str() + token.size() || !std::isfinite(*value))
+                return fail("JSON number is not finite");
         }
         return true;
     }

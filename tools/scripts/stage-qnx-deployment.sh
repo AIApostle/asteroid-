@@ -33,6 +33,7 @@ if [ ! -x "$build_dir/asteroid_supervisor" ] ||
    [ ! -x "$build_dir/asteroid_safety_service" ] ||
    [ ! -x "$build_dir/asteroid_actionctl" ] ||
    [ ! -x "$build_dir/asteroid_humanoid_wave_action" ] ||
+   [ ! -x "$build_dir/asteroid_profile_motion_action" ] ||
    [ ! -x "$build_dir/asteroid_gripper_action" ] ||
    [ ! -f "$source_root/tools/scripts/qnx-guardian-smoke.sh" ]; then
     echo "build directory is missing QNX platform binaries" >&2

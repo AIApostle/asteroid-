@@ -42,6 +42,8 @@ constexpr std::array<ActionDefinition, 2> kActions{{
     },
 }};
 
+constexpr char kProfileMotionService[] = "asteroid-action-profile-motion";
+
 bool valid_token(std::string_view value, std::size_t maximum) {
     return !value.empty() && value.size() <= maximum &&
         ((value.front() >= 'a' && value.front() <= 'z') ||
@@ -116,6 +118,29 @@ bool read_profile(const char* path, asteroid::json::RobotProfileContract& profil
     return asteroid::json::read_robot_profile(contents, profile, error);
 }
 
+void print_json_string(std::string_view value) {
+    std::cout << '"';
+    for (const unsigned char character : value) {
+        switch (character) {
+        case '"': std::cout << "\\\""; break;
+        case '\\': std::cout << "\\\\"; break;
+        case '\b': std::cout << "\\b"; break;
+        case '\f': std::cout << "\\f"; break;
+        case '\n': std::cout << "\\n"; break;
+        case '\r': std::cout << "\\r"; break;
+        case '\t': std::cout << "\\t"; break;
+        default:
+            if (character < 0x20) {
+                constexpr char digits[] = "0123456789abcdef";
+                std::cout << "\\u00" << digits[character >> 4] << digits[character & 0x0f];
+            } else {
+                std::cout << static_cast<char>(character);
+            }
+        }
+    }
+    std::cout << '"';
+}
+
 void print_catalog(const asteroid::json::RobotProfileContract& profile) {
     std::cout << "{\"schema_version\":1,\"robot_profile_id\":\""
               << profile.robot_id << "\",\"actions\":[";
@@ -131,6 +156,21 @@ void print_catalog(const asteroid::json::RobotProfileContract& profile) {
                   << action.required_capabilities[1] << "\"],\"arguments_schema\":"
                   << action.arguments_schema << '}';
     }
+    if (!profile.motion_actions.empty() &&
+        asteroid::ipc::service_available(kProfileMotionService)) {
+        for (const auto& action : profile.motion_actions) {
+            std::cout << (first ? "" : ",")
+                      << "{\"id\":";
+            print_json_string(action.id);
+            std::cout << ",\"description\":";
+            print_json_string(action.description);
+            std::cout << ",\"required_capabilities\":[\"joint_state_feedback@1\","
+                         "\"motion.request@1\"],\"arguments_schema\":"
+                         "{\"type\":\"object\",\"properties\":{},"
+                         "\"additionalProperties\":false}}";
+            first = false;
+        }
+    }
     std::cout << "]}\n";
 }
 
@@ -145,6 +185,41 @@ int send_action_request(const ActionDefinition& action,
                         std::string_view payload) {
     asteroid::ipc::Response response{};
     if (!asteroid::ipc::send_request(operation, payload, response, action.service_name)) {
+        return 1;
+    }
+    std::cout.write(response.payload, response.payload_size);
+    std::cout << '\n';
+    return 0;
+}
+
+bool read_default_profile(asteroid::json::RobotProfileContract& profile) {
+    std::string error;
+    if (!read_profile("/etc/asteroid/robot_profile.json", profile, error)) {
+        std::cerr << "asteroid_actionctl: " << error << '\n';
+        return false;
+    }
+    return true;
+}
+
+int send_profile_motion_request(std::string_view goal_id, std::string_view action_id,
+                                asteroid::ipc::Operation operation,
+                                std::string_view arguments = {}) {
+    std::string payload;
+    if (operation == asteroid::ipc::Operation::action_execute_json) {
+        payload.reserve(goal_id.size() + action_id.size() + arguments.size() + 2);
+        payload.append(goal_id);
+        payload.push_back('|');
+        payload.append(action_id);
+        payload.push_back('|');
+        payload.append(arguments);
+    } else {
+        payload.reserve(goal_id.size() + action_id.size() + 1);
+        payload.append(goal_id);
+        payload.push_back('|');
+        payload.append(action_id);
+    }
+    asteroid::ipc::Response response{};
+    if (!asteroid::ipc::send_request(operation, payload, response, kProfileMotionService)) {
         return 1;
     }
     std::cout.write(response.payload, response.payload_size);
@@ -171,24 +246,54 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc == 5 && std::string_view(argv[1]) == "execute") {
-        const ActionDefinition* action = find_action(argv[2]);
+        const std::string_view action_id(argv[2]);
+        const ActionDefinition* action = find_action(action_id);
         const std::string_view goal_id(argv[3]);
         const std::string_view arguments(argv[4]);
-        if (action == nullptr || !valid_token(goal_id, 48) || arguments.empty() ||
+        if (!valid_token(goal_id, 48) || arguments.empty() ||
             arguments.size() >= asteroid::ipc::kPayloadCapacity - goal_id.size() - 1) {
             std::cerr << "asteroid_actionctl: invalid action, goal ID, or argument payload\n";
             return 2;
+        }
+        if (action == nullptr) {
+            asteroid::json::RobotProfileContract profile{};
+            if (!read_default_profile(profile)) return 1;
+            const bool configured = std::any_of(profile.motion_actions.begin(),
+                                                profile.motion_actions.end(),
+                [action_id](const auto& entry) { return entry.id == action_id; });
+            if (!configured || arguments != "{}" ||
+                goal_id.size() + action_id.size() + arguments.size() + 2 >=
+                    asteroid::ipc::kPayloadCapacity) {
+                std::cerr << "asteroid_actionctl: unknown profile action or invalid arguments\n";
+                return 2;
+            }
+            return send_profile_motion_request(goal_id, action_id,
+                asteroid::ipc::Operation::action_execute_json, arguments);
         }
         const std::string payload = std::string(goal_id) + "|" + std::string(arguments);
         return send_action_request(*action, asteroid::ipc::Operation::action_execute_json,
                                    payload);
     }
     if (argc == 4 && std::string_view(argv[1]) == "status") {
-        const ActionDefinition* action = find_action(argv[2]);
+        const std::string_view action_id(argv[2]);
+        const ActionDefinition* action = find_action(action_id);
         const std::string_view goal_id(argv[3]);
-        if (action == nullptr || !valid_token(goal_id, 48)) {
+        if (!valid_token(goal_id, 48)) {
             std::cerr << "asteroid_actionctl: invalid action or goal ID\n";
             return 2;
+        }
+        if (action == nullptr) {
+            asteroid::json::RobotProfileContract profile{};
+            if (!read_default_profile(profile)) return 1;
+            const bool configured = std::any_of(profile.motion_actions.begin(),
+                                                profile.motion_actions.end(),
+                [action_id](const auto& entry) { return entry.id == action_id; });
+            if (!configured) {
+                std::cerr << "asteroid_actionctl: unknown profile action\n";
+                return 2;
+            }
+            return send_profile_motion_request(goal_id, action_id,
+                asteroid::ipc::Operation::action_query);
         }
         return send_action_request(*action, asteroid::ipc::Operation::action_query, goal_id);
     }

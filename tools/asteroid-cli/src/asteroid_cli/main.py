@@ -110,6 +110,40 @@ def ai_status(
     typer.echo(f"{provider_id}: {'configured' if configured else 'not configured'}")
 
 
+def _ensure_gemini_configured_for_start() -> None:
+    try:
+        configured = bool(get_api_key(DEFAULT_GEMINI_PROVIDER))
+    except CredentialStoreError:
+        configured = False
+
+    if not configured:
+        typer.echo(
+            "Gemini is not configured. Opening first-run setup; save an API key "
+            "to continue."
+        )
+        try:
+            run_setup_gui(DEFAULT_GEMINI_PROVIDER)
+            if not get_api_key(DEFAULT_GEMINI_PROVIDER):
+                raise CommandError(
+                    "No Gemini API key was saved; startup cancelled. Run "
+                    "`asteroid start` again after completing setup."
+                )
+        except CredentialStoreError as error:
+            raise CommandError(f"Gemini setup failed: {error}") from error
+        return
+
+    if sys.stdin.isatty() and typer.confirm(
+        "Gemini is already configured. Update the API key now?", default=False
+    ):
+        try:
+            run_setup_gui(DEFAULT_GEMINI_PROVIDER)
+        except CredentialStoreError as error:
+            typer.echo(
+                f"Could not open Gemini setup; continuing with the saved key: {error}",
+                err=True,
+            )
+
+
 def _run(
     args: list[str],
     *,
@@ -1085,6 +1119,10 @@ def _platform_services_config(host: str, safety_policy: str) -> str:
         "service action-gripper asteroid.action.gripper asteroid-action-gripper "
         "/data/asteroid/bin/asteroid_gripper_action hardware,safety never "
         "asteroid-action-gripper 0 /etc/asteroid/robot_profile.json\n"
+        "service action-profile-motion asteroid.action.profile-motion "
+        "asteroid-action-profile-motion "
+        "/data/asteroid/bin/asteroid_profile_motion_action hardware,safety never "
+        "asteroid-action-profile-motion 0 /etc/asteroid/robot_profile.json\n"
     )
 
 
@@ -1105,6 +1143,10 @@ def _virtual_platform_services_config(safety_policy: str) -> str:
         "service action-gripper asteroid.action.gripper asteroid-action-gripper "
         "/data/asteroid/bin/asteroid_gripper_action hardware,safety never "
         "asteroid-action-gripper 0 /etc/asteroid/robot_profile.json\n"
+        "service action-profile-motion asteroid.action.profile-motion "
+        "asteroid-action-profile-motion "
+        "/data/asteroid/bin/asteroid_profile_motion_action hardware,safety never "
+        "asteroid-action-profile-motion 0 /etc/asteroid/robot_profile.json\n"
     )
 
 
@@ -1578,6 +1620,7 @@ def start(
 ) -> None:
     """Build if needed, boot the virtual QNX reference, and open its CLI."""
     try:
+        _ensure_gemini_configured_for_start()
         _validate_robot_id(robot_id)
         workspace = ROBOT_ROOT / robot_id
         workspace.mkdir(parents=True, exist_ok=True)
