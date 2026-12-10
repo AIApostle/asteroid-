@@ -33,7 +33,7 @@ asteroid start
 Installer SHA-256:
 
 ```text
-454908884c33392dfdf5462f011c533b9bfa5ca321c72a24859c4795a773ac09
+db59452a2a7424e0f919d52e187b3c7c9c8a0477a075eaf0fef3a21505193151
 ```
 
 This rebuilt package includes the webcam vision integration described below.

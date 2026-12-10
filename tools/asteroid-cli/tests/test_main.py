@@ -545,6 +545,60 @@ def test_typed_ask_speaks_the_gemini_result(
     assert requests[0]["observation_service"] is False
 
 
+def test_qnx_service_startup_log_is_printed_before_interactive_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    robot_id = "asteroid-dev"
+    monkeypatch.setattr(main, "ROBOT_ROOT", tmp_path / "robots")
+    log_path = main.ROBOT_ROOT / robot_id / "services.control.log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text(
+        "timestamp=now service=supervisor severity=INFO event=all healthy\n"
+        "Managed 5 services. Commands: status, stop\n",
+        encoding="utf-8",
+    )
+    process = SimpleNamespace(poll=lambda: None)
+
+    main._show_qnx_service_startup_log(robot_id, process)
+
+    assert capsys.readouterr().out.endswith(
+        "Managed 5 services. Commands: status, stop\n"
+    )
+
+
+def test_qnx_service_output_is_redirected_from_the_terminal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = main.RobotConfig(
+        robot_id="asteroid-dev",
+        profile=tmp_path / "profile.json",
+        safety_policy=tmp_path / "safety.conf",
+        ssh_public_key=tmp_path / "id_ed25519.pub",
+        profile_id="asteroid.humanoid.reference",
+    )
+    workspace = tmp_path / "robots/asteroid-dev"
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr(main, "ROBOT_ROOT", tmp_path / "robots")
+    monkeypatch.setattr(main, "_scp_to_guest", lambda *_args: None)
+    monkeypatch.setattr(main, "_ssh_base", lambda *_args: ["ssh"])
+    captured: dict[str, object] = {}
+
+    def fake_popen(command, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(command=command)
+
+    monkeypatch.setattr(main.subprocess, "Popen", fake_popen)
+
+    main._start_qnx_services(
+        config, "192.0.2.10", "", None, "asteroid.virtual.reference"
+    )
+
+    log_path = workspace / "services.control.log"
+    assert captured["stdout"].name == str(log_path)
+    assert captured["stderr"] == main.subprocess.STDOUT
+    assert log_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_mujoco_test_command_runs_complete_h1_session_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

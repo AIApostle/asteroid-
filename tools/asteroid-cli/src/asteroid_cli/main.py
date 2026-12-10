@@ -1349,14 +1349,48 @@ def _start_qnx_services(
             "/etc/asteroid/identities.conf",
         ]
     )
+    service_log = workspace / "services.control.log"
     try:
-        return subprocess.Popen(
-            [*_ssh_base(config, address), remote],
-            stdin=subprocess.PIPE,
-            text=True,
-        )
+        with service_log.open("w", encoding="utf-8") as log_file:
+            service_log.chmod(0o600)
+            return subprocess.Popen(
+                [*_ssh_base(config, address), remote],
+                stdin=subprocess.PIPE,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
     except OSError as error:
         raise CommandError(f"Could not start the QNX service session: {error}") from error
+
+
+def _show_qnx_service_startup_log(
+    robot_id: str, process: subprocess.Popen[str]
+) -> None:
+    log_path = ROBOT_ROOT / robot_id / "services.control.log"
+    if not log_path.is_file():
+        return
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            output = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            raise CommandError(
+                f"Could not read QNX service startup log {log_path}: {error}"
+            ) from error
+        if " services. Commands: status, stop" in output:
+            typer.echo(output.rstrip())
+            return
+        if process.poll() is not None:
+            raise CommandError(
+                "QNX service session exited before startup completed. "
+                f"See {log_path} for details."
+            )
+        time.sleep(0.05)
+    raise CommandError(
+        "QNX services became available but the Supervisor did not report startup "
+        f"completion. See {log_path} for details."
+    )
 
 
 def _wait_for_actions(robot_id: str, process: subprocess.Popen[str]) -> dict[str, Any]:
@@ -2409,6 +2443,8 @@ def robot_control(
             hardware_adapter,
         )
         catalog = _wait_for_actions(robot_id, supervisor)
+        if supervisor is not None:
+            _show_qnx_service_startup_log(robot_id, supervisor)
         host_camera = (
             camera_available and hardware_adapter == "asteroid.virtual.reference"
         )
