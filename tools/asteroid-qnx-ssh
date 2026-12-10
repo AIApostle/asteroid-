@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
 
 
 ACTION_COMMAND_ARITY = {
+    "camera-frame": (0, 0),
     "observe": (0, 0),
     "actions": (0, 1),
     "catalog": (0, 1),
@@ -64,6 +66,18 @@ def main() -> int:
                   file=sys.stderr)
             return 2
         remote_command = shlex.join([remote_observationctl, "capture"])
+    elif args[0] == "camera-frame":
+        temporary_path = (
+            "/tmp/.asteroid-camera-frame-" + secrets.token_hex(16)
+        )
+        remote_command = (
+            "set -C; umask 077; "
+            f"trap 'rm -f -- {temporary_path}' EXIT; "
+            f"cat > {temporary_path} && "
+            f"chown 0:1003 {temporary_path} && "
+            f"chmod 0640 {temporary_path} && "
+            f"mv -f {temporary_path} /tmp/asteroid-camera-frame.png"
+        )
     else:
         if not remote_actionctl.startswith("/") or "\n" in remote_actionctl:
             print("asteroid-qnx-ssh: ASTEROID_QNX_ACTIONCTL must be an absolute target path",
@@ -94,6 +108,21 @@ def main() -> int:
             "-o", f"UserKnownHostsFile={known_hosts}",
             "-o", "StrictHostKeyChecking=yes",
         ]
+    if args[0] == "camera-frame":
+        image = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
+        if (
+            len(image) <= 8
+            or len(image) > 4 * 1024 * 1024
+            or not image.startswith(b"\x89PNG\r\n\x1a\n")
+        ):
+            print("asteroid-qnx-ssh: camera frame must be a PNG no larger than 4 MiB",
+                  file=sys.stderr)
+            return 2
+        try:
+            return subprocess.run(command, input=image, check=False).returncode
+        except OSError as error:
+            print(f"asteroid-qnx-ssh: could not run SSH client: {error}", file=sys.stderr)
+            return 127
     try:
         return subprocess.run(command, check=False).returncode
     except OSError as error:

@@ -70,7 +70,86 @@ def test_packaged_runtime_stages_a_private_overlay(
     metadata = json.loads((output / "runtime.json").read_text(encoding="utf-8"))
     assert metadata["schema_version"] == 1
     assert 1 <= metadata["ssh_port"] <= 65535
+    assert isinstance(metadata["template_fingerprint"], str)
     assert commands[0][0:3] == ["qemu-img", "create", "-f"]
+
+
+def test_packaged_runtime_refreshes_updated_template_without_losing_old_image(
+    monkeypatch, tmp_path: Path
+) -> None:
+    source_output = tmp_path / "runtime/output"
+    source_output.mkdir(parents=True)
+    for name in ("disk-qemu.vmdk", "disk-qemu", "ifs.bin"):
+        (source_output / name).write_bytes(f"old {name}".encode())
+
+    robot_root = tmp_path / "state/robots/asteroid-dev"
+    image_workspace = robot_root / "image"
+    config = _robot_config(tmp_path)
+    monkeypatch.setattr(main, "PACKAGE_MODE", True)
+    monkeypatch.setattr(main, "PACKAGED_RUNTIME", source_output.parent)
+    monkeypatch.setattr(
+        main,
+        "_read_robot_config",
+        lambda _robot_id: (config, robot_root, image_workspace),
+    )
+    monkeypatch.setattr(main, "_packaged_qemu_pid", lambda _workspace: None)
+
+    def fake_run(command, **_kwargs):
+        if command[0] == "qemu-img":
+            Path(command[-1]).touch()
+        return main.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(main, "_run", fake_run)
+    main._install_packaged_runtime("asteroid-dev")
+
+    output = image_workspace / "output"
+    (source_output / "disk-qemu").write_bytes(b"updated disk image")
+    main._install_packaged_runtime("asteroid-dev")
+
+    backups = list(image_workspace.glob("output.previous-*"))
+    assert len(backups) == 1
+    assert (backups[0] / "disk-qemu").read_bytes() == b"old disk-qemu"
+    assert (output / "disk-qemu").read_bytes() == b"updated disk image"
+    assert (output / "disk-asteroid.qcow2").is_file()
+    metadata = json.loads((output / "runtime.json").read_text(encoding="utf-8"))
+    assert metadata["template_fingerprint"]
+
+
+def test_packaged_runtime_refuses_to_refresh_a_running_guest(
+    monkeypatch, tmp_path: Path
+) -> None:
+    source_output = tmp_path / "runtime/output"
+    source_output.mkdir(parents=True)
+    for name in ("disk-qemu.vmdk", "disk-qemu", "ifs.bin"):
+        (source_output / name).write_bytes(f"old {name}".encode())
+
+    robot_root = tmp_path / "state/robots/asteroid-dev"
+    image_workspace = robot_root / "image"
+    config = _robot_config(tmp_path)
+    monkeypatch.setattr(main, "PACKAGE_MODE", True)
+    monkeypatch.setattr(main, "PACKAGED_RUNTIME", source_output.parent)
+    monkeypatch.setattr(
+        main,
+        "_read_robot_config",
+        lambda _robot_id: (config, robot_root, image_workspace),
+    )
+
+    def fake_run(command, **_kwargs):
+        if command[0] == "qemu-img":
+            Path(command[-1]).touch()
+        return main.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(main, "_run", fake_run)
+    main._install_packaged_runtime("asteroid-dev")
+
+    (source_output / "disk-qemu").write_bytes(b"updated disk image")
+    monkeypatch.setattr(main, "_packaged_qemu_pid", lambda _workspace: 12345)
+    with pytest.raises(main.CommandError, match="still running"):
+        main._install_packaged_runtime("asteroid-dev")
+
+    output = image_workspace / "output"
+    assert (output / "disk-qemu").read_bytes() == b"old disk-qemu"
+    assert not list(image_workspace.glob("output.previous-*"))
 
 
 def test_packaged_qemu_requires_kvm(monkeypatch) -> None:

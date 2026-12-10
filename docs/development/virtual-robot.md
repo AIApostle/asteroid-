@@ -48,6 +48,12 @@ copied into the QNX guest. Saving the key closes the setup window and returns
 control to the terminal startup flow. The reference profile has no humanoid
 physics and does not control physical hardware.
 
+After a package upgrade that changes the bundled QNX image, quit any running
+Asteroid session and run `asteroid start` again. Asteroid keeps the previous
+per-user QNX image in an `image/output.previous-*` directory and creates a new
+overlay from the updated image; the robot profile and host SSH identity remain
+in the normal workspace.
+
 The release package is built by a maintainer with authorized QNX SDP 8.0
 redistribution rights:
 
@@ -300,8 +306,10 @@ on first use. Use `help`, `actions`, `wave`, `open`, `close`, `see`, or
 `ask <instruction>` at the prompt. Both `ask` and `listen` send the latest
 QNX Hardware Service camera image to Gemini; `see` requests a visual description and
 cannot dispatch robot motion. `ask` requires a Gemini credential; direct
-actions do not. The separate `asteroid start` virtual-reference profile has no
-camera and does not provide model vision.
+actions do not. The default `asteroid start` profile captures the host webcam
+on demand and transfers each PNG frame through the QNX Hardware Service. Its
+`see`, `ask`, and `listen` commands require a working host webcam, Gemini
+credentials, and network access for model requests.
 
 Enter `quit` or press Ctrl-C to stop the managed processes. The QNX guest is
 stopped automatically if this command started it; a guest that was already

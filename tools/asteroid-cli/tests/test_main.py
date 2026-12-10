@@ -261,6 +261,26 @@ def test_interactive_help_explains_action_ids_and_uses_active_catalog(
     assert "humanoid.arms.raise: Raise both arms." in output
     assert "wave [1-3]" not in output
     assert "see" in output
+    assert "latest camera view" in output
+
+
+def test_profile_vision_availability_comes_from_camera_capability(
+    tmp_path: Path,
+) -> None:
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "robot_id": "asteroid.humanoid.reference",
+                "capabilities": [{"id": "camera.frame", "interface_version": 1}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert main._profile_has_capability(profile, "camera.frame")
+    assert not main._profile_has_capability(profile, "vision.read")
 
 
 def test_gemini_wait_shows_spinner_on_interactive_terminal(

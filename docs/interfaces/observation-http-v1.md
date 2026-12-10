@@ -1,15 +1,18 @@
 # Asteroid Observation Service HTTP v1
 
-**Scope:** Test-only Observation Service in `testing/mujoco/asteroidbot`
+**Scope:** Asteroid host Observation Service
 **Default bind:** `127.0.0.1:7780`
 **Endpoint:** `GET /v1/observation`
 
 The host-side HTTP endpoint is an Asteroid broker-facing adapter, not a sensor
 source. It invokes the bundled QNX observation client over the robot-scoped,
 host-key-pinned SSH connection. That client reads the camera frame and robot
-state from the QNX Hardware Service. The QNX MuJoCo hardware adapter obtains
-the frame from the simulator's `camera.frame@1` capability; the simulator does
-not receive commands from Gemini or the host Observation Service.
+state from the QNX Hardware Service. For the H1 test profile, the QNX MuJoCo
+hardware adapter obtains the frame from the simulator's `camera.frame@1`
+capability. For the virtual-reference profile, Asteroid captures a host webcam
+still and transfers it over pinned SSH to the QNX adapter, which exposes it
+through the same permission-checked `camera.frame@1` interface. The simulator
+does not receive commands from Gemini or the host Observation Service.
 
 The QNX Hardware Service transfers image bytes to its local client in bounded
 chunks over Asteroid IPC. The host service replaces the guest timestamp with a
@@ -43,8 +46,9 @@ The response is a JSON object:
 }
 ```
 
-The MuJoCo fixture renders a 320 × 240 PNG. `GET /health` returns a small
-health response. The host service binds to loopback by default and rejects
+The MuJoCo fixture renders a 320 × 240 PNG. Host webcam frames are PNG encoded
+and capped at 4 MiB. `GET /health` returns a small health response. The host
+service binds to loopback by default and rejects
 non-loopback bind addresses because this development endpoint has no
 authentication or TLS. Do not expose it on a shared or public network.
 
@@ -70,4 +74,4 @@ profile. If provider inference takes longer than `--max-observation-age-ms`, it
 does not dispatch the goal. `camera.frame@1` is an Asteroid hardware
 capability; physical adapters must implement the same contract and provide
 appropriate calibration, access control, and image privacy policy. The HTTP
-endpoint is development-only and local.
+endpoint is unauthenticated and must remain bound to loopback.

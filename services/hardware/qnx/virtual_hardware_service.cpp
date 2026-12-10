@@ -92,8 +92,14 @@ bool load_profile(const std::string& path, asteroid::json::RobotProfileContract&
 
 bool load_adapter(const asteroid::json::RobotProfileContract& profile,
                   std::unique_ptr<HardwareAdapter>& adapter, std::string& error) {
+    const bool camera_enabled = std::any_of(
+        profile.capabilities.begin(), profile.capabilities.end(),
+        [](const auto& capability) {
+            return capability.id == asteroid::hardware::kCameraFrameCapability &&
+                   capability.interface_version == 1;
+        });
     auto virtual_adapter = std::make_unique<asteroid::hardware::VirtualReferenceAdapter>(
-        profile.controlled_joints, profile.gripper_joints, "base");
+        profile.controlled_joints, profile.gripper_joints, "base", camera_enabled);
     HardwareError capability_error{};
     if (!asteroid::hardware::validate_capabilities(
             virtual_adapter->capabilities(), capability_error)) {

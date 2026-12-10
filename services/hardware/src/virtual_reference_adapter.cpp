@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <unordered_set>
 #include <utility>
 
@@ -24,13 +28,17 @@ bool has_capability(const CapabilitySet& capabilities, const char* id) {
 VirtualReferenceAdapter::VirtualReferenceAdapter(
     std::vector<std::string> joint_names,
     std::vector<std::string> gripper_joint_names,
-    std::string coordinate_frame)
+    std::string coordinate_frame,
+    bool camera_enabled)
     : coordinate_frame_(std::move(coordinate_frame)) {
     capabilities_.provided = {
         {kManipulatorCapability, 1},
         {kJointStateCapability, 1},
         {kMotionRequestCapability, 1},
     };
+    if (camera_enabled) {
+        capabilities_.provided.push_back({kCameraFrameCapability, 1});
+    }
     if (!gripper_joint_names.empty()) {
         capabilities_.provided.push_back({kGripperCapability, 1});
         capabilities_.provided.push_back({kGripperCommandCapability, 1});
@@ -61,6 +69,49 @@ HardwareError VirtualReferenceAdapter::read_gripper_state(GripperState& state) {
     }
     state = gripper_state_;
     state.sample_time_monotonic_ns = monotonic_now_ns();
+    return {};
+}
+
+HardwareError VirtualReferenceAdapter::read_camera_frame(CameraFrame& frame) {
+    constexpr char path[] = "/tmp/asteroid-camera-frame.png";
+    constexpr std::size_t maximum_image_size = 4 * 1024 * 1024;
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return {HardwareErrorCode::unavailable,
+                "host webcam frame is unavailable; request a fresh frame through Asteroid"};
+    }
+    input.seekg(0, std::ios::end);
+    const std::streamoff size = input.tellg();
+    if (size <= 8 || static_cast<std::uint64_t>(size) > maximum_image_size) {
+        std::remove(path);
+        return {HardwareErrorCode::malformed_state,
+                "host webcam frame size is invalid"};
+    }
+    input.seekg(0, std::ios::beg);
+    CameraFrame received{};
+    received.data.resize(static_cast<std::size_t>(size));
+    if (!input.read(reinterpret_cast<char*>(received.data.data()),
+                    static_cast<std::streamsize>(size))) {
+        std::remove(path);
+        return {HardwareErrorCode::unavailable,
+                "could not read host webcam frame"};
+    }
+    constexpr std::uint8_t png_signature[] = {
+        0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a
+    };
+    if (std::memcmp(received.data.data(), png_signature, sizeof(png_signature)) != 0) {
+        std::remove(path);
+        return {HardwareErrorCode::malformed_state,
+                "host webcam frame is not a PNG image"};
+    }
+    if (std::remove(path) != 0) {
+        return {HardwareErrorCode::unavailable,
+                "could not remove the consumed host webcam frame"};
+    }
+    received.sample_time_monotonic_ns = monotonic_now_ns();
+    received.camera_id = "host-webcam";
+    received.media_type = "image/png";
+    frame = std::move(received);
     return {};
 }
 

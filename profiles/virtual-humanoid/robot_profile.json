@@ -12,7 +12,8 @@
     {"id": "joint_state_feedback", "interface_version": 1},
     {"id": "gripper", "interface_version": 1},
     {"id": "gripper.command", "interface_version": 1},
-    {"id": "motion.request", "interface_version": 1}
+    {"id": "motion.request", "interface_version": 1},
+    {"id": "camera.frame", "interface_version": 1}
   ],
   "controlled_joints": [
     "left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",

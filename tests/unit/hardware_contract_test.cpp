@@ -1,4 +1,5 @@
 #include "asteroid/hardware/capabilities.hpp"
+#include "asteroid/hardware/virtual_reference_adapter.hpp"
 
 #include <cassert>
 #include <limits>
@@ -49,6 +50,11 @@ int main() {
     assert(adapter.capabilities().supports({kManipulatorCapability, 1}));
     assert(!adapter.capabilities().supports({kManipulatorCapability, 2}));
     assert(!adapter.capabilities().supports({"vision.read", 1}));
+
+    VirtualReferenceAdapter virtual_reference({"shoulder"}, {}, "base");
+    assert(!virtual_reference.capabilities().supports({kCameraFrameCapability, 1}));
+    VirtualReferenceAdapter camera_reference({"shoulder"}, {}, "base", true);
+    assert(camera_reference.capabilities().supports({kCameraFrameCapability, 1}));
 
     JointState joints{};
     assert(adapter.read_joint_state(joints).code == HardwareErrorCode::none);

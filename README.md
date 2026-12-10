@@ -64,10 +64,10 @@ The main runtime pieces are:
 There are two different virtual workflows:
 
 1. **`asteroid start` — virtual reference.** The CLI boots a QNX image in QEMU
-   and starts Asteroid's reference services. It has no MuJoCo physics or
-   camera. Joint and gripper values change immediately, so this is for
-   exercising the platform and action interfaces, not for testing realistic
-   movement.
+   and starts Asteroid's reference services. It has no MuJoCo physics; joint
+   and gripper values change immediately. Its camera source is the host webcam,
+   which Asteroid transfers through the QNX Hardware Service for model
+   observations.
 2. **`make mujoco` — H1 integration test.** From a source checkout, Asteroid
    starts MuJoCo on the host and boots a separate QNX guest in QEMU. MuJoCo
    acts as the test hardware through a TCP adapter; the QNX Hardware Service
@@ -78,10 +78,11 @@ There are two different virtual workflows:
    Safety, and the hardware adapter. This test adapter is not a physical
    robot driver.
 
-Microphone capture and speech output currently use the **host** microphone
-and speakers, not devices attached to the QNX guest. Physical camera and audio
-adapters, a physical robot driver, and hardware safety qualification are not
-implemented.
+Microphone capture and speech output use the **host** microphone and speakers,
+not devices attached to the QNX guest. The virtual-reference webcam is also
+host-attached and is captured only when Asteroid requests an observation.
+Physical QNX camera and audio drivers, a physical robot driver, and hardware
+safety qualification are not implemented.
 
 ### QNX 8.0 implementation and verification
 
@@ -126,6 +127,13 @@ starts the virtual reference services. It opens the host Gemini credential
 setup on first use. Save a key to enable Gemini; close the window without
 saving to continue with direct actions only.
 
+The source checkout's default profile uses the host webcam for `see`, `ask`,
+and `listen` observations. Captures occur only when an observation is
+requested. If you already built the QNX image before this camera capability
+was added, stop that guest and rebuild it with
+`asteroid image build --robot asteroid-dev` before restarting. Older Debian
+installers also need to be rebuilt from this revision to include vision.
+
 The lower-level cross-build can be run separately with
 `cmake --preset qnx-x86_64-debug-ninja` and
 `cmake --build --preset qnx-x86_64-debug-ninja`.
@@ -157,9 +165,9 @@ asteroid start
 Replace the example package name with the version you downloaded. APT installs
 the package's declared runtime dependencies as part of this command, including
 QEMU, SSH, the desktop credential manager, Tk, PortAudio, eSpeak NG, and
-Asteroid's bundled Python libraries. `asteroid setup` checks the host tools,
-bundled image, AI registry, and audio software; it does not boot the guest or
-prove that a microphone or network connection is available.
+Asteroid's bundled Python libraries. `asteroid setup` checks the host tools, bundled image, AI registry, audio
+software, and webcam library; it does not boot the guest or prove that a
+microphone, webcam, or network connection is available.
 
 On the first `asteroid start`, a masked Gemini setup window opens before QNX
 boots. Enter the API key, optionally test the connection, and choose **Save key
@@ -492,9 +500,13 @@ At the prompt, `help` and `actions` show available actions; `wave`, `open`,
 `close`, and `ask <instruction>` exercise the connection. In this MuJoCo
 session, `ask` receives the camera frame and state through the QNX Hardware
 Service before sending them to Gemini with the task request, and `see` asks
-Gemini to describe the view without dispatching motion.
-`asteroid start` uses a separate virtual reference without a camera. Gemini
-requires a configured host credential. This is a QEMU simulation-only workflow;
+Gemini to describe the view without dispatching motion. The default
+`asteroid start` profile also provides `see`; Asteroid captures the host webcam
+on demand, transfers the PNG to QNX over the pinned SSH session, and then reads
+it back through the permission-checked QNX Hardware Service. `ask` and `listen`
+include the image when the active profile provides `camera.frame@1`. A working
+host webcam, Gemini credential, and internet access are needed for visual
+requests. This is a QEMU simulation-only workflow;
 its temporary permissive policy must never be used on physical hardware. See
 the [virtual robot workflow](docs/development/virtual-robot.md).
 
@@ -608,10 +620,9 @@ them against the active profile's built-in catalog and rejects actuator-level
 fields; the platform action service retains execution, and all motion remains
 Safety-validated. The VLA provider protocol is in
 [`docs/interfaces/vla-provider-api-v1.md`](docs/interfaces/vla-provider-api-v1.md).
-No model weights or hosted provider are bundled. The host-side task broker
-connects proposals to the live action catalog; simulator observation capture is
-available through the loopback service, while physical cameras and standard
-QNX broker transport remain under development.
+No model weights or hosted provider are bundled. The host-side task broker connects proposals to the live action catalog.
+Observation capture is available through the loopback service; physical QNX
+camera drivers and standard QNX broker transport remain under development.
 
 ## Robot profile and Safety configuration
 

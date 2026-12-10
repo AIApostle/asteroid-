@@ -33,8 +33,10 @@ asteroid start
 Installer SHA-256:
 
 ```text
-ca82119d2e9368e9f0e73813e3c7b21a677acdf2c39ab997fc5db49ea8a70eda
+454908884c33392dfdf5462f011c533b9bfa5ca321c72a24859c4795a773ac09
 ```
+
+This rebuilt package includes the webcam vision integration described below.
 
 `asteroid setup` checks the host prerequisites. On first start, a secure
 Gemini setup window appears. Save a key to enable `ask` and `listen`; close the
@@ -49,6 +51,7 @@ At the `asteroid>` prompt:
 help
 actions
 status
+see
 wave
 open
 close
@@ -58,15 +61,18 @@ quit
 
 Direct actions such as `wave`, `open`, and `close` do not require a Gemini key.
 `ask` requires a saved key and internet access. `listen` also requires a host
-microphone; speech output uses the host speakers. Use `quit` to end the session
-and stop the QEMU guest started by Asteroid.
+microphone; speech output uses the host speakers. `see` uses the host webcam
+and asks Gemini to describe the view without moving. Asteroid transfers the
+webcam frame through QNX's Hardware Service before it reaches Gemini. Use
+`quit` to end the session and stop the QEMU guest started by Asteroid.
 
 ## What this installer includes
 
 The package contains the Asteroid host CLI and a prebuilt QNX x86_64 reference
 image. Asteroid starts QNX in QEMU and manages its platform services. This
-reference has no MuJoCo physics, camera, balance controller, or physical
-actuators; joint and gripper state changes are immediate. The separate H1
+reference has no MuJoCo physics, balance controller, or physical actuators;
+joint and gripper state changes are immediate. Its camera source is the host
+webcam. The separate H1
 MuJoCo integration test is for source-checkout developers and is not included
 in this installer.
 
