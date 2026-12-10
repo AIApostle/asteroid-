@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import io
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,6 +67,7 @@ def test_packaged_setup_checks_ai_and_audio_runtime(
     monkeypatch.setattr(main, "PACKAGED_RUNTIME", runtime)
     monkeypatch.setattr(main.os, "access", lambda *_args: True)
     monkeypatch.setattr(main.shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(main, "_runtime_import_available", lambda _module: True)
     monkeypatch.setitem(
         main.sys.modules,
         "sounddevice",
@@ -74,6 +77,9 @@ def test_packaged_setup_checks_ai_and_audio_runtime(
     result = runner.invoke(main.app, ["setup"])
 
     assert ("Gemini provider registry: available" in result.output) is include_registry
+    assert "Gemini SDK: available" in result.output
+    assert "Secure credential support: available" in result.output
+    assert "Desktop setup support: available" in result.output
     assert "Host microphone support: available" in result.output
     assert "Host speech output: available" in result.output
     assert result.exit_code == (0 if include_registry else 1)
@@ -112,6 +118,171 @@ def test_robot_actions_reports_catalog_errors(
 
     assert result.exit_code == 1
     assert "Action API is unavailable" in result.output
+
+
+def test_catalog_action_invocation_validates_and_dispatches_profile_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = {
+        "actions": [
+            {
+                "id": "humanoid.wave",
+                "description": "Raise and return the left arm.",
+                "arguments_schema": {
+                    "type": "object",
+                    "properties": {
+                        "repetitions": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 3,
+                        }
+                    },
+                    "required": ["repetitions"],
+                    "additionalProperties": False,
+                },
+            }
+        ]
+    }
+    dispatched: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        main,
+        "_dispatch_cli_action",
+        lambda _robot, action_id, arguments: dispatched.append((action_id, arguments)),
+    )
+
+    main._dispatch_catalog_action(
+        "asteroid-dev", catalog, "humanoid.wave", '{"repetitions":2}'
+    )
+
+    assert dispatched == [("humanoid.wave", {"repetitions": 2})]
+    with pytest.raises(main.CommandError, match="catalog-defined bounds"):
+        main._dispatch_catalog_action(
+            "asteroid-dev", catalog, "humanoid.wave", '{"repetitions":4}'
+        )
+    with pytest.raises(main.CommandError, match="missing fields"):
+        main._dispatch_catalog_action("asteroid-dev", catalog, "humanoid.wave", "{}")
+
+
+def test_catalog_action_ids_are_accepted_as_prompt_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = {
+        "actions": [
+            {
+                "id": "humanoid.arms.raise",
+                "description": "Raise both arms.",
+                "arguments_schema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            }
+        ]
+    }
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        main,
+        "_dispatch_catalog_action",
+        lambda _robot, _catalog, action_id, arguments: calls.append(
+            (action_id, arguments)
+        ),
+    )
+
+    assert main._handle_catalog_action_command(
+        "asteroid-dev",
+        catalog,
+        "humanoid.arms.raise {}",
+        ["humanoid.arms.raise", "{}"],
+    )
+    assert main._handle_catalog_action_command(
+        "asteroid-dev",
+        catalog,
+        "action humanoid.arms.raise {}",
+        ["action", "humanoid.arms.raise", "{}"],
+    )
+    assert not main._handle_catalog_action_command(
+        "asteroid-dev", catalog, "unlisted.action {}", ["unlisted.action", "{}"]
+    )
+    assert calls == [
+        ("humanoid.arms.raise", "{}"),
+        ("humanoid.arms.raise", "{}"),
+    ]
+
+
+def test_catalog_action_invocation_rejects_duplicate_or_unknown_actions() -> None:
+    catalog = {
+        "actions": [
+            {
+                "id": "humanoid.wave",
+                "description": "Raise and return the left arm.",
+                "arguments_schema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            }
+        ]
+    }
+
+    with pytest.raises(main.CommandError, match="duplicate JSON key"):
+        main._dispatch_catalog_action(
+            "asteroid-dev", catalog, "humanoid.wave", '{"x":1,"x":2}'
+        )
+    with pytest.raises(main.CommandError, match="not active"):
+        main._dispatch_catalog_action(
+            "asteroid-dev", catalog, "humanoid.wave.right", "{}"
+        )
+
+
+def test_interactive_help_explains_action_ids_and_uses_active_catalog(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    main._print_interactive_help(
+        {
+            "actions": [
+                {
+                    "id": "humanoid.arms.raise",
+                    "description": "Raise both arms.",
+                    "arguments_schema": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                }
+            ]
+        }
+    )
+
+    output = capsys.readouterr().out
+    assert "action <id> <JSON object>" in output
+    assert "humanoid.arms.raise: Raise both arms." in output
+    assert "wave [1-3]" not in output
+
+
+def test_gemini_wait_shows_spinner_on_interactive_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    terminal = Terminal()
+    monkeypatch.setattr(main.sys, "stderr", terminal)
+
+    def delayed_run(
+        command: list[str], **_kwargs: object
+    ) -> main.subprocess.CompletedProcess[str]:
+        threading.Event().wait(0.15)
+        return main.subprocess.CompletedProcess(command, 0, "done", "")
+
+    monkeypatch.setattr(main.subprocess, "run", delayed_run)
+
+    result = main._run_with_terminal_spinner(
+        ["fake-gemini-broker"], cwd=Path.cwd(), env={}
+    )
+
+    assert result.stdout == "done"
+    assert "Asteroid is waiting for Gemini" in terminal.getvalue()
 
 
 def test_platform_services_config_connects_qnx_to_host_mujoco() -> None:
@@ -246,6 +417,69 @@ def test_speech_output_uses_host_tts_without_shell(
     assert captured["command"] == ["/usr/bin/espeak-ng", "--stdin"]
     assert captured["input"] == "A bounded wave is available. Asteroid reports humanoid.wave completed."
     assert captured["capture_output"] is True
+
+
+def test_typed_ask_speaks_the_gemini_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "robot_id": "asteroid.humanoid.reference",
+                "hardware_adapter": {"id": "asteroid.virtual.reference"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "robots/asteroid-dev"
+    image_workspace = workspace / "image"
+    output = image_workspace / "output"
+    output.mkdir(parents=True)
+    (output / "disk-qemu.vmdk").touch()
+    config = main.RobotConfig(
+        robot_id="asteroid-dev",
+        profile=profile,
+        safety_policy=tmp_path / "safety.conf",
+        ssh_public_key=tmp_path / "id_ed25519.pub",
+        profile_id="asteroid.humanoid.reference",
+    )
+    catalog = {
+        "schema_version": 1,
+        "robot_profile_id": "asteroid.humanoid.reference",
+        "actions": [],
+    }
+    requests: list[dict[str, object]] = []
+    commands = iter(("ask wave once", "quit"))
+
+    monkeypatch.setattr(main, "PACKAGE_MODE", False)
+    monkeypatch.setattr(
+        main,
+        "_read_robot_config",
+        lambda _robot_id: (config, workspace, image_workspace),
+    )
+    monkeypatch.setattr(main, "_require_qnx_environment", lambda: ({}, Path("/qnx")))
+    monkeypatch.setattr(main, "_boot_guest", lambda _robot_id: None)
+    monkeypatch.setattr(main, "_robot_ip", lambda _robot_id: "192.0.2.10")
+    monkeypatch.setattr(main, "_wait_for_guest_ssh", lambda *_args: None)
+    monkeypatch.setattr(main, "_start_qnx_services", lambda *_args: None)
+    monkeypatch.setattr(main, "_wait_for_actions", lambda *_args: catalog)
+    monkeypatch.setattr(main, "_cleanup_control_files", lambda _robot_id: None)
+    monkeypatch.setattr(main, "_stop_guest", lambda _robot_id: None)
+    monkeypatch.setattr(main, "get_api_key", lambda _provider_id: "test-key")
+    monkeypatch.setattr(
+        main,
+        "_run_gemini_request",
+        lambda *_args, **kwargs: requests.append(kwargs),
+    )
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(commands))
+
+    main.robot_control("asteroid-dev")
+
+    assert len(requests) == 1
+    assert requests[0]["speak_result"] is True
+    assert requests[0]["observation_service"] is False
 
 
 def test_mujoco_test_command_owns_fixture_process_lifecycle(
@@ -717,19 +951,39 @@ def test_start_creates_reference_workspace_builds_and_opens_cli(
     assert (robot_root / "asteroid-dev/id_ed25519.pub").is_file()
 
 
-def test_start_cancels_if_first_run_gemini_setup_is_not_saved(
+def test_start_continues_if_first_run_gemini_setup_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     robot_root = tmp_path / "robots"
+    events: list[str] = []
+
+    def fake_run(args: list[str], **_kwargs: object) -> main.subprocess.CompletedProcess[str]:
+        private_key = Path(args[-1])
+        private_key.write_text("local test private key", encoding="utf-8")
+        private_key.with_suffix(".pub").write_text(
+            "ssh-ed25519 local-test\n", encoding="utf-8"
+        )
+        return main.subprocess.CompletedProcess(args, 0, "", "")
+
     monkeypatch.setattr(main, "ROBOT_ROOT", robot_root)
     monkeypatch.setattr(main, "get_api_key", lambda _provider_id: None)
     monkeypatch.setattr(main, "run_setup_gui", lambda _provider_id: None)
+    monkeypatch.setattr(main, "_run", fake_run)
+    monkeypatch.setattr(main, "_validate_profile_pair", lambda *_args: None)
+    monkeypatch.setattr(main, "_image_build", lambda _robot_id: None)
+    monkeypatch.setattr(
+        main,
+        "robot_control",
+        lambda _robot_id, simulation_motion: events.append(
+            "control" if simulation_motion else "unexpected"
+        ),
+    )
 
     result = runner.invoke(main.app, ["start"])
 
-    assert result.exit_code == 1
-    assert "No Gemini API key was saved" in result.output
-    assert not robot_root.exists()
+    assert result.exit_code == 0, result.output
+    assert "continuing without AI commands" in result.output
+    assert events == ["control"]
 
 
 @pytest.mark.parametrize("update_key", [False, True])

@@ -63,6 +63,15 @@ JSON objects; joint targets, torques, raw actuator commands, or controller
 parameters are not accepted. The QNX action workers independently parse their
 action arguments and submit motion only through Safety.
 
+At the interactive host prompt, `actions` prints the active catalog, including
+each action's argument schema. Call an action with its catalog ID and JSON
+arguments, for example `humanoid.wave {"repetitions":2}` or
+`action humanoid.wave {"repetitions":2}`. An action is available only when the
+active profile declares the required capabilities and its QNX service is
+running. Developers should discover the catalog rather than assume that every
+robot supports every action; the versioned IDs and schemas are the integration
+contract.
+
 The default H1 policy remains fail-closed. A configured Gemini key, successful
 model connection, profile match, or catalog entry does not enable motion.
 Physical use remains blocked until there is a vendor adapter, a validated

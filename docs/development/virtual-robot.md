@@ -20,11 +20,20 @@ sudo apt install ./asteroid_<version>_amd64.deb
 asteroid start
 ```
 
-On first `asteroid start`, the desktop Gemini setup window opens and must
-successfully save a key before the QNX guest boots. The Debian package installs
-the Tk GUI, Secret Service/keyring, microphone/PortAudio, and eSpeak NG runtime
-dependencies. The desktop credential service must be running and unlocked. On
-later starts, Asteroid asks whether to replace the saved key.
+The package targets amd64 Debian/Ubuntu hosts with Python 3.12 or newer; the
+supported end-user target is Ubuntu 24.04+ amd64 with working KVM. Other
+operating systems, CPU architectures, and Debian-family releases are not
+validated. APT installs the declared runtime dependencies during package
+installation, including the Tk GUI, Secret Service/keyring, microphone/
+PortAudio, eSpeak NG, QEMU, and SSH. `asteroid setup` checks the software
+runtime; a real host microphone, internet access, and an unlocked desktop
+credential service depend on the machine and user session.
+
+On first `asteroid start`, the desktop Gemini setup window opens before the
+QNX guest boots. Save a key to enable Gemini, or close the window without
+saving to start without Gemini. Direct action commands remain available;
+`ask` and `listen` report that a key is required until configured. On later
+starts, Asteroid asks whether to replace the saved key.
 `asteroid ai configure` remains available to open the setup window manually.
 
 For example, if needed, run `sudo usermod -aG kvm "$USER"` before logging out
@@ -64,12 +73,13 @@ interactive virtual-reference CLI.
 
 ### 1. Install host tools and QNX
 
-Install CMake, Ninja, QEMU, OpenSSH, and `uv` if not already present. On Ubuntu,
-the system packages are:
+Install CMake, Ninja, QEMU, OpenSSH, Tk, Secret Service, PortAudio, eSpeak NG,
+and `uv` if not already present. On Ubuntu, the system packages are:
 
 ```sh
 sudo apt update
-sudo apt install -y cmake ninja-build qemu-system-x86 qemu-utils openssh-client
+sudo apt install -y cmake ninja-build qemu-system-x86 qemu-utils openssh-client \
+  python3-tk libsecret-1-0 gnome-keyring libportaudio2 espeak-ng
 ```
 
 Install `uv` using its official installation instructions if the command is
@@ -95,7 +105,7 @@ The check requires CMake, Ninja, QEMU (`qemu-system-x86_64` and `qemu-img`),
 OpenSSH, `uv`, and an initialized QNX 8.0 environment. QEMU networking must be
 configured as required by the installed SDK.
 
-### 3. Configure Gemini (optional)
+### 3. Configure Gemini (when using AI commands)
 
 To use natural-language `ask` commands, configure the Gemini credential on the
 host. This opens the setup window; enter the key there, not in the shell:
@@ -107,7 +117,10 @@ uv run --project tools/asteroid-cli asteroid ai status
 
 The status command reports whether a key is configured; it does not display
 the key. The credential stays in the host OS credential manager and is not
-copied into the QNX image. Direct CLI actions work without a Gemini key.
+copied into the QNX image. You can close the setup window without saving and
+continue with direct catalog actions. The provider SDK is included in the
+project dependencies; a key and internet access are runtime requirements only
+for `ask` and `listen`.
 
 ### 4. Start and use Asteroid
 
@@ -132,12 +145,19 @@ status
 wave
 open
 close
+humanoid.wave {"repetitions":2}
+humanoid.arms.raise {}
 ask wave once
 quit
 ```
 
-`ask` requires a configured Gemini key and internet access. `quit` stops the
-Asteroid services and QEMU guest started by this session.
+`help` describes each command. `actions` lists profile-supported action IDs,
+descriptions, and argument schemas. Invoke an action by entering its catalog ID
+and a JSON object, or `action <id> <JSON object>`; for example,
+`humanoid.wave {"repetitions":2}`. The shorter `wave`, `open`, and `close`
+commands call the same built-in actions. `ask` and `listen` require a configured
+Gemini key and internet access. `quit` stops the Asteroid services and QEMU
+guest started by this session.
 
 This QNX guest uses `asteroid.virtual.reference`, not MuJoCo or a physical
 hardware adapter. It accepts Safety-approved commands and updates its joint
@@ -147,25 +167,24 @@ two-leg and two-arm reference joint names, but only one gripper is currently
 commandable. It is an integration/test fixture, not a complete humanoid
 runtime or hardware qualification.
 
-### Optional: voice input on the host
+### Built-in voice input on the host
 
 Voice capture requires a host microphone; voice output uses local eSpeak NG.
-Gemini ER returns text, not generated speech. The Debian package installs the
-Python audio module and host audio dependencies. For a source checkout, install
-the native runtime packages and Python dependencies:
+Gemini ER returns text, not generated speech. The Debian package installs all
+software audio dependencies. For a source checkout, install the native runtime
+packages and Python dependencies as shown in step 1 and step 2 above.
 
 ```sh
-sudo apt install -y libportaudio2 espeak-ng
 uv sync --project tools/asteroid-cli --group dev
-uv run --project tools/asteroid-cli asteroid ai configure
 ```
 
 Start Asteroid as in step 4, then type `listen` at the prompt. Press Enter to
 begin recording and Enter again to finish (up to 30 seconds). This records
 from the **host** microphone, sends the audio to Gemini Live, then speaks a
 short confirmation through the host's speakers. It is not the robot's
-microphone/speaker stack. If voice is unavailable, use text `ask` or the
-direct `wave`, `open`, and `close` commands.
+microphone/speaker stack. Voice can be unused, but its software dependencies
+are included and installed with the package. Typed `ask` results are spoken
+through the same local eSpeak NG voice; Gemini itself returns text, not audio.
 
 QNX SDP is licensed and is not included in the repository or a public Asteroid
 package. Developers must install an authorized local QNX SDP 8.0 and QEMU

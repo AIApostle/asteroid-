@@ -34,9 +34,10 @@ Robotics ER 2 Streaming integration, and a profile-restricted built-in action
 API. MuJoCo models and host bridge live separately under `testing/mujoco/`;
 they are started through a test command and are not part of the Asteroid runtime
 or default QNX build. `asteroid start` runs a no-MuJoCo, virtual QNX reference
-profile; optional CLI voice uses the host microphone and local TTS. The default
-H1 Safety policy remains fail-closed. No physical humanoid adapter, walking,
-balance, robot-mounted audio, or production-ready autonomy is claimed.
+profile; its host audio stack is installed with the package and `listen` uses it
+when requested. The default H1 Safety policy remains fail-closed. No physical
+humanoid adapter, walking, balance, robot-mounted audio, or production-ready
+autonomy is claimed.
 
 ### QNX 8.0 implementation and verification
 
@@ -66,7 +67,7 @@ repository:
 
 ```sh
 sudo apt install build-essential cmake ninja-build qemu-system-x86 qemu-utils \
-  openssh-client
+  openssh-client python3-tk libsecret-1-0 gnome-keyring libportaudio2 espeak-ng
 source "$HOME/qnx800/qnxsdp-env.sh"
 uv sync --project tools/asteroid-cli
 uv run --project tools/asteroid-cli asteroid setup
@@ -75,7 +76,9 @@ uv run --project tools/asteroid-cli asteroid start
 
 `asteroid start` builds/stages the QNX image on first run, boots it in QEMU, and
 starts the virtual reference services. It opens the host Gemini credential
-setup on first use; save a key in the desktop credential manager to continue.
+setup on first use. Save a key to enable Gemini; close the window without
+saving to continue with direct actions only.
+
 The lower-level cross-build can be run separately with
 `cmake --preset qnx-x86_64-debug-ninja` and
 `cmake --build --preset qnx-x86_64-debug-ninja`.
@@ -89,6 +92,10 @@ This repository does not yet include a public demonstration video.
 
 The Ubuntu x86_64 installer includes the Asteroid CLI and a prebuilt QNX/QEMU
 reference image. You do not need the QNX SDK to use this packaged reference.
+This `.deb` targets amd64 Debian/Ubuntu hosts with Python 3.12 or newer; the
+currently supported end-user target is Ubuntu 24.04+ amd64 with working KVM.
+Other operating systems, CPU architectures, and Debian-family releases are not
+validated by this package.
 Download the `.deb`, open a terminal in its download directory, and install it:
 
 ```sh
@@ -97,16 +104,23 @@ asteroid setup
 asteroid start
 ```
 
-Replace the example package name with the version you downloaded. The
-`asteroid setup` command checks the host tools, bundled image, and KVM access;
-it does not boot the guest or configure Gemini.
+Replace the example package name with the version you downloaded. APT installs
+the package's declared runtime dependencies as part of this command, including
+QEMU, SSH, the desktop credential manager, Tk, PortAudio, eSpeak NG, and
+Asteroid's bundled Python libraries. `asteroid setup` checks the host tools,
+bundled image, AI registry, and audio software; it does not boot the guest or
+prove that a microphone or network connection is available.
 
 On the first `asteroid start`, a masked Gemini setup window opens before QNX
 boots. Enter the API key, optionally test the connection, and choose **Save key
 securely**. The window closes after a successful save, and startup continues in
 the terminal. The key is stored in the desktop's operating-system credential
-manager, not in a project file or the QNX image. Closing the window without
-saving cancels startup.
+manager, not in a project file or the QNX image. You may close the window
+without saving; Asteroid then starts without Gemini, and direct catalog actions
+remain available. `ask` and `listen` need a saved key and internet access; set
+up Gemini later with `asteroid ai configure`. Successful `ask` and `listen`
+results are spoken locally with eSpeak NG; Gemini ER returns text rather than
+native spoken audio.
 
 On later starts, Asteroid detects the saved key and asks whether you want to
 update it; the default is **No**. You can also open the setup window manually
@@ -122,9 +136,19 @@ status
 wave
 open
 close
+humanoid.wave {"repetitions":1}
+humanoid.arms.raise {}
 ask wave once
 quit
 ```
+
+`help` explains the prompt commands. `actions` lists the active profile's
+action IDs, descriptions, and argument schemas. To invoke any listed action,
+enter its ID followed by a JSON object; for example,
+`humanoid.wave {"repetitions":2}`. You can also use
+`action humanoid.wave {"repetitions":2}`. The familiar `wave`, `open`, and
+`close` commands are shortcuts for the corresponding catalog actions. An
+action ID without its required JSON arguments is not a complete command.
 
 `ask` sends an instruction to Gemini, which proposes an available high-level
 Asteroid action. It does not send arbitrary motor commands. The packaged
@@ -144,9 +168,9 @@ sudo apt install libsecret-1-0 gnome-keyring
 ```
 
 The installer includes the Python microphone package, PortAudio, and eSpeak NG
-so `listen` is available without installing project extras. A host microphone
-is still required. Then log out and back in so the desktop credential service
-starts, and check again with `asteroid ai status`. For a source checkout, install
+so the built-in `listen` command has its software dependencies without installing
+extras. A host microphone is still required. Then log out and back in so the
+desktop credential service starts, and check again with `asteroid ai status`. For a source checkout, install
 `libsecret-1-0` and `gnome-keyring` if they are missing. If you saw “No
 supported operating-system credential backend is active,” install the updated
 Asteroid package; older builds may reject the desktop's secure chained keyring

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import ipaddress
 import json
 import math
@@ -113,23 +114,44 @@ def ai_status(
 def _ensure_gemini_configured_for_start() -> None:
     try:
         configured = bool(get_api_key(DEFAULT_GEMINI_PROVIDER))
-    except CredentialStoreError:
-        configured = False
+    except CredentialStoreError as error:
+        typer.echo(
+            f"Gemini credential storage is unavailable: {error}\n"
+            "Continuing without Gemini; direct Asteroid actions remain available.",
+            err=True,
+        )
+        return
 
     if not configured:
         typer.echo(
-            "Gemini is not configured. Opening first-run setup; save an API key "
-            "to continue."
+            "Gemini is not configured. Set up a key now, or close the window "
+            "to continue without Gemini."
         )
         try:
             run_setup_gui(DEFAULT_GEMINI_PROVIDER)
-            if not get_api_key(DEFAULT_GEMINI_PROVIDER):
-                raise CommandError(
-                    "No Gemini API key was saved; startup cancelled. Run "
-                    "`asteroid start` again after completing setup."
-                )
         except CredentialStoreError as error:
-            raise CommandError(f"Gemini setup failed: {error}") from error
+            typer.echo(
+                f"Gemini setup could not be opened: {error}\n"
+                "Continuing without Gemini; configure it later with "
+                "`asteroid ai configure`.",
+                err=True,
+            )
+            return
+        try:
+            configured = bool(get_api_key(DEFAULT_GEMINI_PROVIDER))
+        except CredentialStoreError as error:
+            typer.echo(
+                f"Gemini credential storage is unavailable: {error}\n"
+                "Continuing without Gemini; configure it later with "
+                "`asteroid ai configure`.",
+                err=True,
+            )
+            return
+        if not configured:
+            typer.echo(
+                "Gemini was not configured; continuing without AI commands. "
+                "Run `asteroid ai configure` later to enable `ask` and `listen`."
+            )
         return
 
     if sys.stdin.isatty() and typer.confirm(
@@ -1310,6 +1332,191 @@ def _dispatch_cli_action(
     raise CommandError(f"Action {goal_id} did not finish within {timeout:.0f} seconds")
 
 
+def _dispatch_catalog_action(
+    robot_id: str,
+    catalog: dict[str, Any],
+    action_id: str,
+    arguments_json: str,
+) -> None:
+    action = next(
+        (entry for entry in catalog["actions"] if entry["id"] == action_id), None
+    )
+    if action is None:
+        raise CommandError(
+            f"Action {action_id!r} is not active for this robot. Run `actions` "
+            "to see the profile-supported catalog."
+        )
+
+    def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError(f"duplicate JSON key: {key}")
+            value[key] = item
+        return value
+
+    def reject_non_finite(value: str) -> None:
+        raise ValueError(f"non-standard JSON number: {value}")
+
+    try:
+        arguments = (
+            json.loads(
+                arguments_json,
+                object_pairs_hook=reject_duplicate_keys,
+                parse_constant=reject_non_finite,
+            )
+            if arguments_json
+            else {}
+        )
+    except (json.JSONDecodeError, ValueError) as error:
+        raise CommandError(f"Invalid action arguments JSON: {error}") from error
+    if not isinstance(arguments, dict):
+        raise CommandError("Action arguments must be a JSON object.")
+
+    schema = action.get("arguments_schema")
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        raise CommandError(f"Action {action_id!r} has an invalid argument schema.")
+    properties = schema.get("properties", {})
+    required = schema.get("required", [])
+    if not isinstance(properties, dict) or not isinstance(required, list):
+        raise CommandError(f"Action {action_id!r} has an invalid argument schema.")
+    missing = sorted(set(required) - arguments.keys())
+    extra = sorted(arguments.keys() - properties.keys())
+    if missing or (extra and schema.get("additionalProperties") is False):
+        details = []
+        if missing:
+            details.append(f"missing fields: {', '.join(missing)}")
+        if extra:
+            details.append(f"unsupported fields: {', '.join(extra)}")
+        raise CommandError(
+            f"Invalid arguments for {action_id}: {'; '.join(details)}. "
+            f"See `actions` for its argument schema."
+        )
+    for key, value in arguments.items():
+        property_schema = properties.get(key)
+        if not isinstance(property_schema, dict):
+            continue
+        expected = property_schema.get("type")
+        valid_type = (
+            (expected == "integer" and isinstance(value, int) and not isinstance(value, bool))
+            or (expected == "number" and isinstance(value, (int, float)) and not isinstance(value, bool))
+            or (expected == "string" and isinstance(value, str))
+            or (expected == "boolean" and isinstance(value, bool))
+            or (expected == "object" and isinstance(value, dict))
+            or (expected == "array" and isinstance(value, list))
+            or (expected == "null" and value is None)
+        )
+        if not valid_type:
+            raise CommandError(
+                f"Invalid value for {action_id}.{key}: expected {expected}."
+            )
+        if expected in {"integer", "number"} and (
+            not math.isfinite(value)
+            or value < property_schema.get("minimum", -math.inf)
+            or value > property_schema.get("maximum", math.inf)
+        ):
+            raise CommandError(
+                f"Invalid value for {action_id}.{key}: outside the "
+                "catalog-defined bounds."
+            )
+    _dispatch_cli_action(robot_id, action_id, arguments)
+
+
+def _print_interactive_help(catalog: dict[str, Any]) -> None:
+    action_ids = {action["id"] for action in catalog["actions"]}
+    commands = [
+        "Asteroid prompt commands:",
+        "  actions                         List actions available on this robot",
+        '  action <id> <JSON object>      Call an action by its catalog ID',
+        '  <action-id> <JSON object>      Same, using the ID as the command',
+    ]
+    if "humanoid.wave" in action_ids:
+        commands.append("  wave [1-3]                      Run humanoid.wave")
+    if "humanoid.gripper.set_opening" in action_ids:
+        commands.extend(
+            [
+                "  open | close                    Set the gripper fully open or closed",
+                "  gripper <meters> [duration_ms]  Set a bounded gripper opening",
+            ]
+        )
+    commands.extend(
+        [
+            "  ask <instruction>               Ask Gemini; speak the result locally",
+            "  listen                          Capture a host-microphone request for Gemini",
+            "  status                          Check the running Action API",
+            "  help                            Show this help",
+            "  quit                            Stop this session",
+        ]
+    )
+    typer.echo("\n".join(commands))
+    typer.echo("Currently available actions:")
+    for action in catalog["actions"]:
+        schema = action.get("arguments_schema", {})
+        required = schema.get("required", []) if isinstance(schema, dict) else []
+        arguments = f" (required JSON fields: {', '.join(required)})" if required else ""
+        typer.echo(f"  {action['id']}: {action['description']}{arguments}")
+    typer.echo(
+        "AI commands (`ask`, `listen`) need a saved Gemini key and internet access; "
+        "`listen` also needs a host microphone. Action IDs call the local Asteroid "
+        "Action API and do not require Gemini. Gemini returns text; successful "
+        "AI results are spoken locally by eSpeak NG."
+    )
+
+
+def _handle_catalog_action_command(
+    robot_id: str,
+    catalog: dict[str, Any],
+    line: str,
+    pieces: list[str],
+) -> bool:
+    command = pieces[0].lower()
+    if command == "action":
+        if len(pieces) < 2:
+            raise CommandError("Usage: action <action-id> <JSON object>")
+        action_id = pieces[1]
+        arguments_json = line.split(maxsplit=2)[2] if len(pieces) > 2 else ""
+    elif any(action["id"] == command for action in catalog["actions"]):
+        action_id = command
+        arguments_json = line[len(pieces[0]):].strip()
+    else:
+        return False
+    _dispatch_catalog_action(robot_id, catalog, action_id, arguments_json)
+    return True
+
+
+def _run_with_terminal_spinner(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    frames = "|/-\\"
+    show_spinner = sys.stderr.isatty()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(
+            subprocess.run,
+            command,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        frame = 0
+        while not result.done():
+            if show_spinner:
+                sys.stderr.write(
+                    f"\rAsteroid is waiting for Gemini {frames[frame % len(frames)]}"
+                )
+                sys.stderr.flush()
+                frame += 1
+            time.sleep(0.1)
+        if show_spinner:
+            sys.stderr.write("\r" + (" " * 48) + "\r")
+            sys.stderr.flush()
+        return result.result()
+
+
 def _run_gemini_request(
     config: RobotConfig,
     address: str,
@@ -1377,13 +1584,10 @@ def _run_gemini_request(
                 ]
             )
         typer.echo(f"CLI -> Gemini: {instruction}")
-        result = subprocess.run(
+        result = _run_with_terminal_spinner(
             command,
             cwd=ROOT,
             env=environment,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
         )
         if result.stdout:
             typer.echo(result.stdout.rstrip())
@@ -1496,6 +1700,14 @@ def _speak_task_result(output: str) -> None:
         )
 
 
+def _runtime_import_available(module: str) -> bool:
+    try:
+        __import__(module)
+    except (ImportError, OSError):
+        return False
+    return True
+
+
 def _robot_action_catalog(robot_id: str) -> dict[str, Any]:
     result = _ssh(
         robot_id,
@@ -1603,6 +1815,21 @@ def setup() -> None:
             "Gemini provider registry: "
             + ("available" if provider_registry_available else "missing")
         )
+        gemini_sdk_available = _runtime_import_available("google.genai")
+        typer.echo(
+            "Gemini SDK: "
+            + ("available" if gemini_sdk_available else "missing")
+        )
+        credential_support_available = _runtime_import_available("keyring")
+        typer.echo(
+            "Secure credential support: "
+            + ("available" if credential_support_available else "missing")
+        )
+        desktop_setup_available = _runtime_import_available("tkinter")
+        typer.echo(
+            "Desktop setup support: "
+            + ("available" if desktop_setup_available else "missing")
+        )
         try:
             import sounddevice
         except (ImportError, OSError):
@@ -1623,6 +1850,9 @@ def setup() -> None:
             or not image_available
             or not kvm_available
             or not provider_registry_available
+            or not gemini_sdk_available
+            or not credential_support_available
+            or not desktop_setup_available
             or not voice_input_available
             or not speech_output_available
         ):
@@ -2030,10 +2260,7 @@ def robot_control(
                 "Safety policy is fail-closed; motion requests will be rejected. "
                 "Use --simulation-motion only for this QEMU demo."
             )
-        typer.echo(
-            "Commands: help, actions, status, wave [1-3], open, close, "
-            "gripper <meters> [duration_ms], ask <instruction>, listen, quit"
-        )
+        typer.echo("Type `help` for commands, action IDs, and argument details.")
 
         while True:
             try:
@@ -2048,14 +2275,13 @@ def robot_control(
                 if command in {"quit", "exit"}:
                     break
                 if command == "help":
-                    typer.echo(
-                        "wave [1-3] | open | close | gripper <0.044-0.09m> "
-                        "[duration_ms] | ask <natural-language task> | "
-                        "listen (host microphone) | actions | status | quit"
-                    )
+                    _print_interactive_help(catalog)
                 elif command == "actions":
                     for action in catalog["actions"]:
-                        typer.echo(f"{action['id']}: {action['description']}")
+                        typer.echo(
+                            f"{action['id']}: {action['description']}\n"
+                            f"  arguments: {json.dumps(action.get('arguments_schema', {}))}"
+                        )
                 elif command == "status":
                     latest = _robot_action_catalog(robot_id)
                     typer.echo(
@@ -2126,6 +2352,7 @@ def robot_control(
                         address,
                         instruction,
                         observation_service=hardware_adapter == "mujoco.tcp",
+                        speak_result=True,
                     )
                 elif command == "listen":
                     if arguments:
@@ -2145,7 +2372,12 @@ def robot_control(
                         speak_result=True,
                     )
                 else:
-                    raise CommandError(f"Unknown command {command!r}. Type 'help' for commands.")
+                    if not _handle_catalog_action_command(
+                        robot_id, catalog, line, pieces
+                    ):
+                        raise CommandError(
+                            f"Unknown command {command!r}. Type 'help' for commands."
+                        )
             except (CommandError, ValueError, CredentialStoreError) as error:
                 typer.echo(f"asteroid: {error}", err=True)
     except (CommandError, OSError, CredentialStoreError) as error:
