@@ -24,6 +24,7 @@ public:
     HardwareError read_gripper_state(GripperState& state) override;
     HardwareError command_joint_targets(const JointCommand& command) override;
     HardwareError command_gripper(const GripperCommand& command) override;
+    HardwareError read_camera_frame(CameraFrame& frame) override;
 
 private:
     explicit MujocoTcpAdapter(int socket_fd);

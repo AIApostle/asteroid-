@@ -7,7 +7,6 @@ import json
 import math
 import os
 import re
-import select
 import shlex
 import shutil
 import socket
@@ -31,6 +30,7 @@ from .ai_config import (
     get_api_key,
 )
 from .setup_gui import run_setup_gui
+from .host_audio import HostAudioAdapter, HostAudioError
 
 ROOT = Path(os.environ.get("ASTEROID_ROOT", Path(__file__).resolve().parents[4]))
 PACKAGE_MODE = os.environ.get("ASTEROID_PACKAGE_MODE") == "1"
@@ -65,6 +65,7 @@ app.add_typer(robot_app, name="robot")
 app.add_typer(image_app, name="image")
 app.add_typer(ai_app, name="ai")
 app.add_typer(test_app, name="test")
+host_audio = HostAudioAdapter()
 
 
 @dataclass(frozen=True)
@@ -780,6 +781,25 @@ def _boot_guest(robot_id: str) -> None:
     _wait_for_guest_boot(image_workspace, previous_pid=previous_pid)
 
 
+def _qemu_pid_if_running(image_workspace: Path) -> int | None:
+    pid_path = image_workspace / "output/qemu.pid"
+    try:
+        pid = int(pid_path.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        return pid
+    except OSError as error:
+        raise CommandError(f"Could not check QEMU process {pid}: {error}") from error
+    return pid
+
+
 def _stop_guest(robot_id: str) -> None:
     if PACKAGE_MODE:
         _stop_packaged_guest(robot_id)
@@ -1055,10 +1075,13 @@ def _start_mujoco(config: RobotConfig, listen_host: str) -> subprocess.Popen[str
         "--port",
         "7777",
     ]
+    environment = os.environ.copy()
+    environment.pop("VIRTUAL_ENV", None)
     try:
         process = subprocess.Popen(
             command,
             cwd=ROOT / "testing/mujoco/asteroidbot",
+            env=environment,
             stdin=subprocess.DEVNULL,
             text=True,
         )
@@ -1072,8 +1095,16 @@ def _start_mujoco(config: RobotConfig, listen_host: str) -> subprocess.Popen[str
     return process
 
 
+def _mujoco_observation_client_is_staged(image_workspace: Path) -> bool:
+    manifest = image_workspace / "local/snippets/data_files.custom"
+    try:
+        return "asteroid_observationctl=" in manifest.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
 def _start_observation_service(
-    config: RobotConfig, bridge_host: str
+    config: RobotConfig, qnx_address: str
 ) -> subprocess.Popen[str]:
     command = [
         "uv",
@@ -1085,19 +1116,28 @@ def _start_observation_service(
         "simulation.observation",
         "--profile",
         str(config.profile),
-        "--bridge-host",
-        bridge_host,
-        "--bridge-port",
-        "7777",
+        "--observer-command",
+        str(ROOT / "tools/asteroid-qnx-ssh"),
         "--listen-host",
         "127.0.0.1",
         "--port",
         "7780",
     ]
+    environment = os.environ.copy()
+    environment.pop("VIRTUAL_ENV", None)
+    environment["ASTEROID_QNX_HOST"] = f"root@{qnx_address}"
+    environment["ASTEROID_QNX_SSH_IDENTITY"] = str(
+        config.ssh_public_key.with_suffix("")
+    )
+    environment["ASTEROID_QNX_KNOWN_HOSTS"] = str(
+        ROBOT_ROOT / config.robot_id / "known_hosts"
+    )
+    environment["ASTEROID_QNX_SSH_PORT"] = str(_guest_ssh_port(config.robot_id))
     try:
         process = subprocess.Popen(
             command,
             cwd=ROOT / "testing/mujoco/asteroidbot",
+            env=environment,
             stdin=subprocess.DEVNULL,
             text=True,
         )
@@ -1422,7 +1462,9 @@ def _dispatch_catalog_action(
     _dispatch_cli_action(robot_id, action_id, arguments)
 
 
-def _print_interactive_help(catalog: dict[str, Any]) -> None:
+def _print_interactive_help(
+    catalog: dict[str, Any], *, vision_available: bool = False
+) -> None:
     action_ids = {action["id"] for action in catalog["actions"]}
     commands = [
         "Asteroid prompt commands:",
@@ -1439,9 +1481,11 @@ def _print_interactive_help(catalog: dict[str, Any]) -> None:
                 "  gripper <meters> [duration_ms]  Set a bounded gripper opening",
             ]
         )
+    if vision_available:
+        commands.append("  see                             Describe the MuJoCo camera view; no motion")
     commands.extend(
         [
-            "  ask <instruction>               Ask Gemini; speak the result locally",
+            "  ask <instruction>               Ask Gemini to choose a bounded action",
             "  listen                          Capture a host-microphone request for Gemini",
             "  status                          Check the running Action API",
             "  help                            Show this help",
@@ -1458,8 +1502,9 @@ def _print_interactive_help(catalog: dict[str, Any]) -> None:
     typer.echo(
         "AI commands (`ask`, `listen`) need a saved Gemini key and internet access; "
         "`listen` also needs a host microphone. Action IDs call the local Asteroid "
-        "Action API and do not require Gemini. Gemini returns text; successful "
-        "AI results are spoken locally by eSpeak NG."
+        "Action API and do not require Gemini. On MuJoCo, `ask` and `listen` include "
+        "the latest camera image; `see` asks Gemini to describe it without moving. "
+        "Successful AI results are spoken locally by eSpeak NG."
     )
 
 
@@ -1523,6 +1568,7 @@ def _run_gemini_request(
     instruction: str,
     *,
     observation_service: bool = True,
+    observe_only: bool = False,
     audio_bytes: bytes | None = None,
     speak_result: bool = False,
 ) -> None:
@@ -1546,6 +1592,8 @@ def _run_gemini_request(
                     },
                 },
             }
+            if observe_only:
+                request["observe_only"] = True
             if audio_bytes is not None:
                 request["audio"] = {
                     "mime_type": "audio/pcm;rate=16000",
@@ -1574,7 +1622,6 @@ def _run_gemini_request(
             str(ROOT / "tools/asteroid-qnx-ssh"),
             "--vla",
             str(ROOT / "tools/asteroid_vla.py"),
-            "--dispatch",
         ]
         if observation_service:
             command.extend(
@@ -1583,6 +1630,7 @@ def _run_gemini_request(
                     "http://127.0.0.1:7780/v1/observation",
                 ]
             )
+        command.append("--observe-only" if observe_only else "--dispatch")
         typer.echo(f"CLI -> Gemini: {instruction}")
         result = _run_with_terminal_spinner(
             command,
@@ -1607,52 +1655,11 @@ def _run_gemini_request(
 
 def _capture_microphone_audio() -> bytes:
     try:
-        import sounddevice as sd
-    except (ImportError, OSError) as error:
-        raise CommandError(
-            "Host microphone support is unavailable. Reinstall Asteroid and "
-            "ensure the PortAudio runtime is installed."
-        ) from error
-    if not sys.stdin.isatty():
-        raise CommandError("Voice capture requires an interactive terminal.")
-    try:
-        input("Press Enter to begin microphone capture...")
-    except EOFError as error:
-        raise CommandError("Microphone capture was cancelled before it started.") from error
-
-    sample_rate = 16_000
-    frames_per_read = 1_600
-    maximum_seconds = 30
-    maximum_bytes = sample_rate * 2 * maximum_seconds
-    audio = bytearray()
-    try:
-        with sd.RawInputStream(
-            samplerate=sample_rate,
-            channels=1,
-            dtype="int16",
-            blocksize=frames_per_read,
-        ) as stream:
-            typer.echo("Recording; press Enter to finish (maximum 30 seconds).")
-            started = time.monotonic()
-            while (
-                len(audio) < maximum_bytes
-                and time.monotonic() - started < maximum_seconds
-            ):
-                chunk, overflowed = stream.read(frames_per_read)
-                if overflowed:
-                    raise CommandError(
-                        "Microphone input overflowed; retry in a quieter system load."
-                    )
-                audio.extend(chunk)
-                if select.select([sys.stdin], [], [], 0)[0]:
-                    sys.stdin.readline()
-                    break
-    except sd.PortAudioError as error:
-        raise CommandError(f"Microphone capture failed: {error}") from error
-    if len(audio) < 3_200:
-        raise CommandError("Microphone capture was too short; record at least 0.1 seconds.")
-    typer.echo(f"Captured {len(audio) / (sample_rate * 2):.1f} seconds of host microphone audio.")
-    return bytes(audio)
+        audio = host_audio.capture_instruction()
+    except HostAudioError as error:
+        raise CommandError(str(error)) from error
+    typer.echo(f"Captured {len(audio) / 32_000:.1f} seconds of Asteroid host microphone audio.")
+    return audio
 
 
 def _speak_task_result(output: str) -> None:
@@ -1676,28 +1683,10 @@ def _speak_task_result(output: str) -> None:
     if not segments:
         segments.append("Asteroid received the spoken request.")
     speech = " ".join(segments)
-    speaker = shutil.which("espeak-ng") or shutil.which("espeak")
-    if speaker is None:
-        raise CommandError(
-            "Speech output requires eSpeak NG. Install the host package `espeak-ng` "
-            "and retry."
-        )
     try:
-        spoken = subprocess.run(
-            [speaker, "--stdin"],
-            input=speech,
-            check=False,
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise CommandError(f"Speech output failed: {error}") from error
-    if spoken.returncode:
-        raise CommandError(
-            f"Speech output failed with exit code {spoken.returncode}: "
-            f"{spoken.stderr.strip()}"
-        )
+        host_audio.speak(speech)
+    except HostAudioError as error:
+        raise CommandError(str(error)) from error
 
 
 def _runtime_import_available(module: str) -> bool:
@@ -1783,6 +1772,66 @@ def _wait_for_guest_boot(
         f"QNX guest did not report startup within {timeout:.0f} seconds.\n"
         + "\n".join(log.splitlines()[-30:])
     )
+
+
+def _ensure_mujoco_robot(robot_id: str) -> tuple[RobotConfig, Path, Path]:
+    _validate_robot_id(robot_id)
+    if PACKAGE_MODE:
+        raise CommandError(
+            "The MuJoCo H1 fixture is available from the Asteroid source checkout."
+        )
+    profile = ROOT / "testing/mujoco/asteroidbot/robot_profile.json"
+    safety_policy = ROOT / "testing/mujoco/asteroidbot/safety_policy.conf"
+    workspace = ROBOT_ROOT / robot_id
+    config_path = workspace / "robot.json"
+    if config_path.is_file():
+        config, robot_workspace, image_workspace = _read_robot_config(robot_id)
+        if (
+            config.profile_id != "unitree.h1.reference"
+            or _profile_adapter_id(config.profile) != "mujoco.tcp"
+        ):
+            raise CommandError(
+                f"Robot '{robot_id}' is not configured for the MuJoCo H1 fixture. "
+                "Choose a different robot ID; existing configuration was not changed."
+            )
+        return config, robot_workspace, image_workspace
+
+    workspace.mkdir(parents=True, exist_ok=True)
+    allowed_generated_files = {"id_ed25519", "id_ed25519.pub"}
+    existing_names = {path.name for path in workspace.iterdir()}
+    if not existing_names.issubset(allowed_generated_files):
+        raise CommandError(
+            f"Refusing to initialize a non-empty robot workspace: {workspace}"
+        )
+    private_key = workspace / "id_ed25519"
+    public_key = private_key.with_suffix(".pub")
+    if private_key.exists() != public_key.exists():
+        raise CommandError(
+            f"Incomplete generated SSH key pair in {workspace}; remove only "
+            "the incomplete id_ed25519 files and retry."
+        )
+    if not private_key.exists():
+        _run(
+            [
+                "ssh-keygen",
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-f",
+                str(private_key),
+            ],
+            stdin=subprocess.DEVNULL,
+        )
+    _create_robot_configuration(
+        robot_id,
+        profile,
+        safety_policy,
+        public_key,
+        allow_generated_key_workspace=True,
+    )
+    return _read_robot_config(robot_id)
 
 
 @app.command()
@@ -1943,35 +1992,71 @@ def start(
 
 @test_app.command("mujoco")
 def test_mujoco(
-    robot_id: Annotated[str, typer.Argument(help="Booted virtual robot ID.")],
+    robot_id: Annotated[str, typer.Argument(help="H1 test workspace to use.")] = "h1-dev",
 ) -> None:
-    """Run the external MuJoCo test fixture and observation service."""
+    """Build and run the QNX H1 test robot with its MuJoCo fixture."""
     simulator: subprocess.Popen[str] | None = None
     observation: subprocess.Popen[str] | None = None
+    booted_here = False
     try:
-        config, _, _ = _read_robot_config(robot_id)
-        address = _robot_ip(robot_id)
+        if PACKAGE_MODE:
+            raise CommandError(
+                "The MuJoCo H1 fixture is available from the Asteroid source checkout, "
+                "not the packaged virtual-reference installer."
+            )
+        _require_qnx_environment()
+        config, _, image_workspace = _ensure_mujoco_robot(robot_id)
+        previous_pid = _qemu_pid_if_running(image_workspace)
+        image_exists = (image_workspace / "output/disk-qemu.vmdk").is_file()
+        observation_client_staged = _mujoco_observation_client_is_staged(image_workspace)
+        if not image_exists or not observation_client_staged:
+            if previous_pid is not None:
+                raise CommandError(
+                    "The running H1 guest image does not include Asteroid's camera "
+                    "service. Stop it with `asteroid robot stop "
+                    f"{robot_id}`, then rerun `make mujoco`."
+                )
+            typer.echo("Building or updating the H1 QNX/QEMU test image...")
+            _image_build(robot_id)
+            previous_pid = None
+
+        if previous_pid is None:
+            typer.echo("Starting the H1 QNX guest...")
+            booted_here = True
+            _boot_guest(robot_id)
+        else:
+            typer.echo(f"Reusing running QEMU process {previous_pid}.")
+
+        deadline = time.monotonic() + 30.0
+        address = ""
+        while time.monotonic() < deadline:
+            try:
+                address = _robot_ip(robot_id)
+                break
+            except CommandError:
+                time.sleep(0.5)
+        if not address:
+            raise CommandError("Could not discover the QNX guest IP; check QEMU networking.")
+        _wait_for_guest_ssh(robot_id, address)
         host_address = _host_address_for_guest(address)
         typer.echo(
             f"Starting test-only MuJoCo fixture for {robot_id} at "
             f"{host_address}:7777."
         )
         simulator = _start_mujoco(config, host_address)
-        observation = _start_observation_service(config, host_address)
+        observation = _start_observation_service(config, address)
         typer.echo(
-            "MuJoCo bridge and observation service are ready. In another terminal, "
-            f"run `asteroid robot control {robot_id}`. Press Ctrl-C here to stop "
-            "the test processes."
+            "MuJoCo and observation services are running in the background. "
+            "Use the Asteroid prompt; quit or press Ctrl-C to stop this session."
         )
-        while simulator.poll() is None:
-            if observation.poll() is not None:
-                raise CommandError(
-                    "MuJoCo observation service exited while the simulator was running."
-                )
-            time.sleep(0.5)
-        if simulator.returncode:
+        robot_control(robot_id, simulation_motion=True)
+        if simulator.poll() is not None and simulator.returncode:
             raise CommandError(
                 f"MuJoCo simulator exited with code {simulator.returncode}."
+            )
+        if observation.poll() is not None:
+            raise CommandError(
+                "MuJoCo observation service exited while the control session was active."
             )
     except (CommandError, OSError) as error:
         typer.echo(str(error), err=True)
@@ -1983,6 +2068,11 @@ def test_mujoco(
             _stop_process(observation)
         if simulator is not None:
             _stop_process(simulator)
+        if booted_here:
+            try:
+                _stop_guest(robot_id)
+            except CommandError as error:
+                typer.echo(f"Could not stop QNX guest cleanly: {error}", err=True)
 
 
 @app.command()
@@ -2201,12 +2291,7 @@ def robot_control(
         if PACKAGE_MODE:
             previous_pid = _packaged_qemu_pid(image_workspace)
         else:
-            pid_path = image_workspace / "output/qemu.pid"
-            try:
-                previous_pid = int(pid_path.read_text(encoding="ascii").strip())
-                os.kill(previous_pid, 0)
-            except (OSError, ValueError):
-                previous_pid = None
+            previous_pid = _qemu_pid_if_running(image_workspace)
 
         if previous_pid is None:
             typer.echo("Starting the QNX virtual robot in QEMU...")
@@ -2275,7 +2360,9 @@ def robot_control(
                 if command in {"quit", "exit"}:
                     break
                 if command == "help":
-                    _print_interactive_help(catalog)
+                    _print_interactive_help(
+                        catalog, vision_available=hardware_adapter == "mujoco.tcp"
+                    )
                 elif command == "actions":
                     for action in catalog["actions"]:
                         typer.echo(
@@ -2352,6 +2439,27 @@ def robot_control(
                         address,
                         instruction,
                         observation_service=hardware_adapter == "mujoco.tcp",
+                        speak_result=True,
+                    )
+                elif command == "see":
+                    if arguments:
+                        raise CommandError("Usage: see")
+                    if hardware_adapter != "mujoco.tcp":
+                        raise CommandError(
+                            "Camera vision is available in the MuJoCo H1 session. "
+                            "`asteroid start` uses a virtual reference with no camera."
+                        )
+                    if not get_api_key(DEFAULT_GEMINI_PROVIDER):
+                        raise CommandError(
+                            "Gemini is not configured. Run `asteroid ai configure` first."
+                        )
+                    _run_gemini_request(
+                        config,
+                        address,
+                        "Describe the latest camera image. Report only clearly visible "
+                        "objects and scene details, and state uncertainty.",
+                        observation_service=True,
+                        observe_only=True,
                         speak_result=True,
                     )
                 elif command == "listen":

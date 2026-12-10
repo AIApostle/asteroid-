@@ -25,6 +25,7 @@ chmod 644 /etc/asteroid/identities.conf
 | `hardware.capabilities.read` | Hardware Service | capability discovery |
 | `joint_state.read` | Hardware Service | joint feedback |
 | `gripper.read` | Hardware Service | gripper feedback |
+| `camera.read` | Hardware Service | bounded camera-frame chunk reads |
 | `motion.request` | Safety Service | submit validated motion requests |
 | `hardware.command` | Hardware Service | command forwarding, additionally restricted to principal `asteroid.safety` |
 

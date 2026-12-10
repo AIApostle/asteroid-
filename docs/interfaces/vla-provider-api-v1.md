@@ -168,14 +168,14 @@ provider in this repository. See the [Isaac GR00T overview](https://developer.nv
 }
 ```
 
-The host MuJoCo development stack includes an Observation Service at
+The MuJoCo development stack includes an Asteroid Observation Service at
 [`observation-http-v1.md`](observation-http-v1.md). The broker can fetch one
-fresh scene image and simulator state from it with `--observation-url`; it
-checks the returned profile ID and can reject observations that aged during
-provider inference. This is a simulator-only camera source. Physical camera
-drivers, calibration, sensor clocks, and remote authenticated transport remain
-unimplemented. Inline image data is suitable for remote model endpoints; local
-file references are only suitable when the selected provider shares the
+fresh image and state from it with `--observation-url`; the host endpoint
+retrieves these through the QNX Hardware Service and checks the returned
+profile ID before it reaches the provider. The MuJoCo fixture implements
+`camera.frame@1`; physical camera drivers and calibration remain
+unimplemented. Inline image data is suitable for remote model endpoints;
+local file references are only suitable when the selected provider shares the
 filesystem. Providers must not treat paths or instructions as authorization to
 access robot control endpoints.
 

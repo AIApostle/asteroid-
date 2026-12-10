@@ -39,15 +39,62 @@ when requested. The default H1 Safety policy remains fail-closed. No physical
 humanoid adapter, walking, balance, robot-mounted audio, or production-ready
 autonomy is claimed.
 
+## How Asteroid works
+
+Asteroid is one user-facing platform split across the Linux host and a QNX
+guest. The host CLI manages the guest and developer tools; QNX runs the
+robot-side services. **QEMU is the virtual machine that runs QNX**. It provides
+virtual CPU, disk, and networking; it is not the robot simulator and it does
+not add humanoid physics.
+
+The main runtime pieces are:
+
+- **Host:** the `asteroid` CLI, task broker, model-provider client, and host
+  audio adapter. Gemini is a remote service, not a model bundled in Asteroid.
+- **QNX guest:** the Supervisor starts separate Hardware, Safety, and action
+  services. They communicate through permission-checked QNX IPC and use the
+  selected robot profile and Safety policy. The Asteroid control session
+  starts these services; QNX boot does not yet autostart them. See the
+  [Supervisor platform configuration](docs/interfaces/supervisor-platform-config-v1.md).
+- **Hardware adapter:** the Hardware Service connects platform services to
+  the selected backend. Direct commands and model-proposed actions both use
+  Asteroid's action catalog and pass through Safety; a model cannot send
+  arbitrary motor commands.
+
+There are two different virtual workflows:
+
+1. **`asteroid start` — virtual reference.** The CLI boots a QNX image in QEMU
+   and starts Asteroid's reference services. It has no MuJoCo physics or
+   camera. Joint and gripper values change immediately, so this is for
+   exercising the platform and action interfaces, not for testing realistic
+   movement.
+2. **`make mujoco` — H1 integration test.** From a source checkout, Asteroid
+   starts MuJoCo on the host and boots a separate QNX guest in QEMU. MuJoCo
+   acts as the test hardware through a TCP adapter; the QNX Hardware Service
+   remains the path between the simulator and Asteroid's Safety/action
+   services. In this workflow, camera frames and robot state pass from MuJoCo
+   through the QNX Hardware Service and observation client to the host model
+   request. Model proposals return through the broker, QNX action services,
+   Safety, and the hardware adapter. This test adapter is not a physical
+   robot driver.
+
+Microphone capture and speech output currently use the **host** microphone
+and speakers, not devices attached to the QNX guest. Physical camera and audio
+adapters, a physical robot driver, and hardware safety qualification are not
+implemented.
+
 ### QNX 8.0 implementation and verification
 
 Asteroid contains QNX-targeted platform code, not just a QNX mention:
 
-- `cmake/toolchains/qnx-x86_64.cmake` selects the QNX `qcc`/`q++` compilers and
-  the `gcc_ntox86_64` target from an initialized QNX SDP environment.
-- `CMakePresets.json` defines the `qnx-x86_64-debug-ninja` cross-build preset.
-- `core/ipc/qnx/`, `core/supervisor/`, and `services/*/qnx/` contain QNX IPC,
-  supervision, hardware, and Safety service implementations.
+- [`cmake/toolchains/qnx-x86_64.cmake`](cmake/toolchains/qnx-x86_64.cmake)
+  selects QNX `qcc`/`q++` and `gcc_ntox86_64` from an initialized QNX SDP.
+- [`CMakePresets.json`](CMakePresets.json) defines the
+  `qnx-x86_64-debug-ninja` cross-build preset.
+- QNX-specific code: [native IPC](core/ipc/qnx/),
+  [Supervisor](core/supervisor/),
+  [Hardware Service](services/hardware/qnx/), and
+  [Safety Service](services/safety/qnx/).
 - `tools/asteroid-cli/src/asteroid_cli/main.py` invokes the QNX build, stages
   the deployment, and creates a QNX guest image through the SDK's
   `mkqnximage`.
@@ -90,6 +137,9 @@ This repository does not yet include a public demonstration video.
 
 ## First-time setup on Ubuntu
 
+For a concise install-and-run guide suitable for GitHub Release downloads, see
+the [Asteroid Quickstart](QUICKSTART.md).
+
 The Ubuntu x86_64 installer includes the Asteroid CLI and a prebuilt QNX/QEMU
 reference image. You do not need the QNX SDK to use this packaged reference.
 This `.deb` targets amd64 Debian/Ubuntu hosts with Python 3.12 or newer; the
@@ -121,6 +171,44 @@ remain available. `ask` and `listen` need a saved key and internet access; set
 up Gemini later with `asteroid ai configure`. Successful `ask` and `listen`
 results are spoken locally with eSpeak NG; Gemini ER returns text rather than
 native spoken audio.
+
+### Rebuild and reinstall
+
+The packaged `.deb` contains the host CLI and a prebuilt QNX/QEMU reference
+image. Editing the README or other documentation does not require a binary
+rebuild. Changes to the host CLI, package dependencies, provider files, or
+the packaged QNX services/image do require a new `.deb` if you want them in
+the installed version. From the repository root, with the authorized QNX SDP
+environment available, rebuild it with:
+
+```sh
+ASTEROID_QNX_REDISTRIBUTION_AUTHORIZED=yes tools/scripts/build-deb.sh
+```
+
+This writes `dist/asteroid_0.1.0_amd64.deb`. The release builder creates a
+fresh virtual-reference QNX image; it does not include the separate MuJoCo
+fixture. It requires the QNX SDK and valid rights to redistribute the QNX
+components. To reinstall that package later, run this from the repository
+root:
+
+```sh
+sudo apt install --reinstall ./dist/asteroid_0.1.0_amd64.deb
+```
+
+For source-checkout development, `asteroid start` builds its QNX image on the
+first run and reuses it afterward. After changing QNX services, profiles, or
+other image contents, stop the guest and explicitly rebuild its image, for
+example:
+
+```sh
+source "$HOME/qnx800/qnxsdp-env.sh"
+uv run --project tools/asteroid-cli asteroid robot stop asteroid-dev
+uv run --project tools/asteroid-cli asteroid image build --robot asteroid-dev
+```
+
+For the H1/MuJoCo test image, use the same explicit image-build command with
+`--robot h1-dev`, then run `make mujoco`. Rebuilding a `.deb` and rebuilding
+the source-checkout QEMU image are separate operations.
 
 On later starts, Asteroid detects the saved key and asks whether you want to
 update it; the default is **No**. You can also open the setup window manually
@@ -264,10 +352,13 @@ its security limit are recorded in
 
 ## QNX hardware service and simulator test adapter
 
-These instructions apply only to the QEMU test image built with
-`ASTEROID_ENABLE_MUJOCO_TEST_ADAPTER=ON`. Start `asteroid test mujoco <robot-id>`
-on the Ubuntu host before starting the QNX Hardware Service. The staged test
-deployment includes `identities.conf` and `safety_policy.conf` in `/etc/asteroid`.
+These low-level instructions apply only to the QEMU test image built with
+`ASTEROID_ENABLE_MUJOCO_TEST_ADAPTER=ON`. For the managed full-stack workflow,
+use the one-command H1 + MuJoCo test above; it starts the QNX services, simulator
+bridge, and observation service together. If starting QNX services manually,
+first ensure a compatible simulator bridge is listening at the configured
+host and port. The staged test deployment includes `identities.conf` and
+`safety_policy.conf` in `/etc/asteroid`.
 The identity policy must remain root-owned and not writable by group or others:
 
 ```sh
@@ -382,30 +473,30 @@ See the [built-in action interface](docs/interfaces/humanoid-action-api-v1.md)
 for service configuration, argument bounds, and the current QNX/QEMU validation
 results.
 
-For an interactive H1 test, first boot QNX and run the test fixture in one
-terminal:
+For an interactive H1 + MuJoCo test from the source checkout, install the
+authorized QNX SDP 8.0 and `uv`, then run this single command from the repo
+root:
 
 ```sh
-uv run --project tools/asteroid-cli asteroid robot boot h1-dev
-uv run --project tools/asteroid-cli asteroid test mujoco h1-dev
+make mujoco
 ```
 
-In a second terminal, connect Asteroid's CLI to the running QNX services:
+On first run, Asteroid creates its isolated H1 profile and SSH key, builds the
+QNX/QEMU image, boots the guest, and starts MuJoCo plus Asteroid's observation
+adapter as managed background processes. The same terminal then opens the Asteroid
+action prompt. `quit` or Ctrl-C stops the services; Asteroid also stops the
+QNX guest if this command started it. Later runs reuse the generated image.
+Use `asteroid test mujoco <robot-id>` to select another isolated workspace.
 
-```sh
-uv run --project tools/asteroid-cli asteroid robot control h1-dev --simulation-motion
-```
-
-`asteroid test mujoco` starts the host MuJoCo bridge and observation service as
-separate test processes. `asteroid robot control` does not start or stop them;
-it connects to the already-running bridge, starts the Asteroid QNX services,
-and shows action progress. At the `asteroid>` prompt, use `help`, `actions`,
-`status`, `wave [1-3]`, `open`, `close`, `gripper <meters> [duration_ms]`, or
-`ask <instruction>`. Gemini requires an already configured host credential.
-`--simulation-motion` only enables a temporary permissive policy for this H1
-QEMU test guest; it must never be used on physical hardware. Press Ctrl-C in
-the first terminal to stop the test processes. See the
-[virtual robot workflow](docs/development/virtual-robot.md).
+At the prompt, `help` and `actions` show available actions; `wave`, `open`,
+`close`, and `ask <instruction>` exercise the connection. In this MuJoCo
+session, `ask` receives the camera frame and state through the QNX Hardware
+Service before sending them to Gemini with the task request, and `see` asks
+Gemini to describe the view without dispatching motion.
+`asteroid start` uses a separate virtual reference without a camera. Gemini
+requires a configured host credential. This is a QEMU simulation-only workflow;
+its temporary permissive policy must never be used on physical hardware. See
+the [virtual robot workflow](docs/development/virtual-robot.md).
 
 ## Replaceable model providers
 
@@ -452,11 +543,12 @@ actions; the action service and Safety Service retain control. See the official
 [Gemini Robotics 2.5 access page](https://deepmind.google/models/gemini-robotics/vla/),
 and [Gemini Robotics ER 2 page](https://deepmind.google/models/gemini-robotics/embodied-reasoning/).
 
-On the first `asteroid start`, Asteroid opens the masked setup window and
-requires a Gemini API key to be saved in the OS credential manager before it
-boots QNX. On later starts, it asks whether you want to update the saved key;
-the default is to keep it. `asteroid ai configure` remains available to open
-the setup window manually, and `asteroid ai status` reports only whether a
+On the first `asteroid start`, Asteroid offers the masked setup window before
+booting QNX. Saving a Gemini key enables `ask` and `listen`; closing the
+window without saving still allows the direct-action reference to start. On
+later starts, Asteroid asks whether you want to update the saved key; the
+default is to keep it. `asteroid ai configure` remains available to open the
+setup window manually, and `asteroid ai status` reports only whether a
 credential exists. If secure OS credential storage is unavailable or locked,
 setup fails rather than falling back to plaintext. Rotate any API key pasted
 into a chat or other shared system before configuring it.
@@ -594,17 +686,20 @@ ctest --test-dir build/host-debug --output-on-failure
 
 MuJoCo is a development fixture, not an Asteroid runtime component. Its models,
 bridge, observation service, and test-only QNX adapter source are isolated in
-[`testing/mujoco/`](testing/mujoco/). The default Asteroid build omits the simulator adapter and the
-MuJoCo-specific QNX hardware service. It includes the separate virtual
-reference hardware service. The QNX/QEMU image builder enables the MuJoCo
-adapter only for the H1 test image.
+[`testing/mujoco/`](testing/mujoco/). The default Asteroid build omits the
+simulator adapter and MuJoCo-specific QNX Hardware Service. It includes the
+separate virtual-reference Hardware Service. The QNX/QEMU image builder enables
+the MuJoCo adapter only for the H1 test image.
 
-For the complete workflow, build and boot the H1 QNX image, then start the
-fixture in a separate terminal with `asteroid test mujoco h1-dev`. Connect the
-Asteroid CLI from another terminal using
-`asteroid robot control h1-dev --simulation-motion`. The control CLI connects
-to the already-running test bridge; it does not launch or stop MuJoCo. The
-test command owns the simulator and observation-service lifecycle.
+The single-command test workflow automatically builds and boots the H1 QNX
+image, starts the fixture and observation adapter in the background, and opens
+the Asteroid prompt:
+
+```sh
+make mujoco
+```
+
+The test command owns simulator, observation-adapter, and session lifecycle.
 
 The test fixture is not installed on a physical robot and its permissive
 simulation policy must never be used on hardware. See the

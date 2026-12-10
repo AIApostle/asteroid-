@@ -124,6 +124,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
     add_executable(asteroid_actionctl tools/actionctl.cpp)
     target_link_libraries(asteroid_actionctl PRIVATE asteroid_qnx_ipc asteroid_common)
 
+    add_executable(asteroid_observationctl tools/observationctl.cpp)
+    target_include_directories(asteroid_observationctl PRIVATE
+        services/hardware/include)
+    target_link_libraries(asteroid_observationctl PRIVATE
+        asteroid_qnx_ipc asteroid_common)
+
     add_executable(asteroid_humanoid_wave_action
         services/actions/humanoid_wave.cpp)
     target_include_directories(asteroid_humanoid_wave_action PRIVATE core/ipc/include
@@ -150,7 +156,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
             asteroid_hardware_probe
             asteroid_safety_service asteroid_safety_probe
             asteroid_virtual_hardware_service
-            asteroid_actionctl asteroid_humanoid_wave_action
+            asteroid_actionctl asteroid_observationctl asteroid_humanoid_wave_action
             asteroid_gripper_action asteroid_profile_motion_action
         RUNTIME DESTINATION data/asteroid/bin
     )

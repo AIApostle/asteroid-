@@ -10,7 +10,7 @@ from dataclasses import dataclass
 MAGIC = b"ASTR"
 VERSION = 1
 RESPONSE_BIT = 0x8000
-MAX_PAYLOAD = 4096
+MAX_PAYLOAD = 4 * 1024 * 1024
 MAX_JOINTS = 20
 MAX_CAPABILITIES = 8
 NAME_BYTES = 32
@@ -20,6 +20,7 @@ READ_JOINT_STATE = 2
 READ_GRIPPER_STATE = 3
 COMMAND_JOINT_TARGETS = 4
 COMMAND_GRIPPER = 5
+READ_CAMERA_FRAME = 6
 
 HEADER = struct.Struct("!4sHHI")
 STATUS = struct.Struct("!H")
@@ -31,6 +32,7 @@ GRIPPER_STATE = struct.Struct("!dd")
 GRIPPER_COMMAND = struct.Struct("!Qd")
 JOINT_COMMAND_HEADER = struct.Struct("!QH")
 JOINT_TARGET = struct.Struct(f"!{NAME_BYTES}sdd")
+CAMERA_FRAME_HEADER = struct.Struct(f"!{NAME_BYTES}sI")
 
 
 class ProtocolError(ValueError):
@@ -52,6 +54,26 @@ def _pack_name(name: str) -> bytes:
     if not encoded or len(encoded) >= NAME_BYTES or b"\0" in encoded:
         raise ProtocolError("wire identifier length is invalid")
     return encoded.ljust(NAME_BYTES, b"\0")
+
+
+def encode_camera_frame(camera_id: str, image: bytes) -> bytes:
+    if not image or len(image) > MAX_PAYLOAD - CAMERA_FRAME_HEADER.size - STATUS.size:
+        raise ProtocolError("camera frame size is invalid")
+    if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ProtocolError("camera frame must be a PNG image")
+    return CAMERA_FRAME_HEADER.pack(_pack_name(camera_id), len(image)) + image
+
+
+def decode_camera_frame(payload: bytes) -> tuple[str, bytes]:
+    if len(payload) <= CAMERA_FRAME_HEADER.size:
+        raise ProtocolError("camera frame payload is truncated")
+    raw_camera_id, image_size = CAMERA_FRAME_HEADER.unpack_from(payload)
+    if image_size == 0 or len(payload) != CAMERA_FRAME_HEADER.size + image_size:
+        raise ProtocolError("camera frame payload size is invalid")
+    image = payload[CAMERA_FRAME_HEADER.size:]
+    if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ProtocolError("camera frame payload is not PNG")
+    return _unpack_name(raw_camera_id), image
 
 
 def _unpack_name(raw: bytes) -> str:
@@ -102,6 +124,8 @@ def recv_frame(connection: socket.socket) -> tuple[int, bytes]:
 
 def pack_response(message_type: int, payload: bytes = b"", status: int = 0) -> bytes:
     body = STATUS.pack(status) + payload
+    if len(body) > MAX_PAYLOAD:
+        raise ProtocolError("response payload exceeds protocol limit")
     return HEADER.pack(MAGIC, VERSION, message_type | RESPONSE_BIT, len(body)) + body
 
 

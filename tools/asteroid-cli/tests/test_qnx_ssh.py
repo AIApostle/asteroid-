@@ -77,6 +77,28 @@ def test_action_command_preserves_argument_json(
     ]
 
 
+def test_observe_command_uses_the_qnx_observation_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wrapper = _load_wrapper()
+    monkeypatch.setenv("ASTEROID_QNX_HOST", "root@192.0.2.10")
+    monkeypatch.setattr(wrapper.sys, "argv", ["asteroid-qnx-ssh", "observe"])
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        wrapper.subprocess,
+        "run",
+        lambda command, check: (
+            commands.append(command) or SimpleNamespace(returncode=0)
+        ),
+    )
+
+    assert wrapper.main() == 0
+    assert shlex.split(commands[0][-1]) == [
+        "/data/asteroid/bin/asteroid_observationctl",
+        "capture",
+    ]
+
+
 def test_uses_robot_scoped_ssh_identity_and_pinned_known_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

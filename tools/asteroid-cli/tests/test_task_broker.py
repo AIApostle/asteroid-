@@ -164,3 +164,70 @@ def test_broker_dispatches_only_the_catalogued_builtin_action(
     output = json.loads(capsys.readouterr().out)
     assert output["action_id"] == "humanoid.wave"
     assert output["state"] == "completed"
+
+
+def test_observe_only_rejects_action_proposals_without_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    request_path = tmp_path / "request.json"
+    request_path.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "instruction": "Describe the camera view.",
+            "observation": {
+                "images": [],
+                "state": {"timestamp_monotonic_ns": broker.time.monotonic_ns()},
+            },
+        }),
+        encoding="utf-8",
+    )
+    action = _action()
+    captured_request: dict[str, Any] = {}
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        broker,
+        "discover_actions",
+        lambda *_args: (
+            "unitree.h1.reference",
+            [action],
+            action["required_capabilities"],
+        ),
+    )
+
+    def infer(request: dict[str, Any], *_args: Any) -> dict[str, Any]:
+        captured_request.update(request)
+        return {
+            "schema_version": 1,
+            "decision": "act",
+            "action_id": "humanoid.wave",
+            "arguments": {"repetitions": 1},
+            "required_capabilities": action["required_capabilities"],
+            "confidence": 0.9,
+            "explanation": "An action proposal.",
+        }
+
+    monkeypatch.setattr(broker, "infer", infer)
+    monkeypatch.setattr(
+        broker, "run_command", lambda argv, _timeout: commands.append(argv) or ""
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "asteroid_task_broker.py",
+            str(request_path),
+            "--profile",
+            "unitree.h1.reference",
+            "--actionctl",
+            "actionctl",
+            "--observe-only",
+        ],
+    )
+
+    assert broker.main() == 1
+
+    assert captured_request["observe_only"] is True
+    assert commands == []
+    assert "no action was dispatched" in capsys.readouterr().err

@@ -8,6 +8,7 @@ namespace asteroid::hardware::qnx {
 constexpr std::size_t kIdentifierBytes = 32;
 constexpr std::size_t kMaximumCapabilities = 8;
 constexpr std::size_t kMaximumJoints = 20;
+constexpr std::size_t kCameraFrameChunkBytes = 900;
 
 struct JointTarget {
     char name[kIdentifierBytes];
@@ -64,6 +65,22 @@ struct GripperCommandPayload {
     double target_opening_meters;
 };
 
+struct CameraFrameChunkRequest {
+    std::uint32_t frame_id;
+    std::uint32_t offset;
+};
+
+struct CameraFrameChunkPayload {
+    std::uint32_t frame_id;
+    std::uint32_t total_size;
+    std::uint32_t offset;
+    std::uint32_t chunk_size;
+    std::uint64_t sample_time_monotonic_ns;
+    char camera_id[kIdentifierBytes];
+    char media_type[kIdentifierBytes];
+    std::uint8_t bytes[kCameraFrameChunkBytes];
+};
+
 static_assert(sizeof(CapabilityEntry) == 36, "capability IPC payload layout changed");
 static_assert(sizeof(CapabilityList) == 296, "capability list IPC payload layout changed");
 static_assert(sizeof(JointRecord) == 48, "joint IPC payload layout changed");
@@ -71,6 +88,8 @@ static_assert(offsetof(JointStatePayload, joints) == 56, "joint state IPC payloa
 static_assert(sizeof(JointStatePayload) == 1016, "joint state IPC payload layout changed");
 static_assert(sizeof(GripperStatePayload) == 32, "gripper IPC payload layout changed");
 static_assert(sizeof(GripperCommandPayload) == 24, "gripper command payload layout changed");
+static_assert(sizeof(CameraFrameChunkRequest) == 8, "camera chunk request layout changed");
+static_assert(sizeof(CameraFrameChunkPayload) == 992, "camera chunk payload layout changed");
 static_assert(sizeof(JointTarget) == 48, "joint target layout changed");
 static_assert(sizeof(JointCommandPayload) == 976, "joint command layout changed");
 

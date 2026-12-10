@@ -358,6 +358,8 @@ def parse_args() -> argparse.Namespace:
                         help="maximum age allowed for dispatch after observation capture")
     parser.add_argument("--dispatch", action="store_true",
                         help="dispatch the selected built-in action to its running QNX service")
+    parser.add_argument("--observe-only", action="store_true",
+                        help="ask the model to describe the observation without robot motion")
     parser.add_argument("--closed-loop", action="store_true",
                         help="repeat observe, infer, execute, and observe until the model completes the task")
     parser.add_argument("--max-actions", type=int, default=8,
@@ -376,6 +378,8 @@ def main() -> int:
             raise BrokerError("maximum observation age must be between 1000 and 300000 ms")
         if not 1 <= args.max_actions <= 32:
             raise BrokerError("maximum actions must be between 1 and 32")
+        if args.observe_only and (args.dispatch or args.closed_loop):
+            raise BrokerError("observe-only mode cannot dispatch robot actions")
         if args.closed_loop and (not args.dispatch or not args.observation_url):
             raise BrokerError("closed-loop mode requires --dispatch and --observation-url")
         if not args.profile or len(args.profile) > 96:
@@ -388,6 +392,8 @@ def main() -> int:
             raise BrokerError("input request must be an object using schema_version 1")
         if not isinstance(template.get("instruction"), str) or not template["instruction"].strip():
             raise BrokerError("input request needs a non-empty instruction")
+        if args.observe_only:
+            template["observe_only"] = True
         catalog_profile_id, actions, capabilities = discover_actions(
             args.actionctl, args.timeout
         )
@@ -455,6 +461,10 @@ def main() -> int:
                 print(json.dumps({"schema_version": 1, "state": "completed",
                                   "actions": completed_actions, "decision": proposal}, indent=2))
                 return 0
+            if args.observe_only:
+                raise BrokerError(
+                    "observe-only request returned an action proposal; no action was dispatched"
+                )
             action_id = proposal.get("action_id")
             arguments = proposal.get("arguments")
             if decision != "act" or not isinstance(action_id, str) or not isinstance(arguments, dict):

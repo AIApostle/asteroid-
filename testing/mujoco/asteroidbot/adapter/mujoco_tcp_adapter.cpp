@@ -24,7 +24,8 @@ constexpr std::uint16_t kReadJointState = 2;
 constexpr std::uint16_t kReadGripperState = 3;
 constexpr std::uint16_t kCommandJointTargets = 4;
 constexpr std::uint16_t kCommandGripper = 5;
-constexpr std::uint32_t kMaximumPayload = 4096;
+constexpr std::uint16_t kReadCameraFrame = 6;
+constexpr std::uint32_t kMaximumPayload = 4 * 1024 * 1024;
 constexpr std::size_t kHeaderSize = 12;
 constexpr std::size_t kNameSize = 32;
 constexpr std::size_t kJointRecordSize = kNameSize + 16;
@@ -386,6 +387,46 @@ HardwareError MujocoTcpAdapter::read_gripper_state(GripperState& state) {
         return error;
     }
     state = received;
+    return {};
+}
+
+HardwareError MujocoTcpAdapter::read_camera_frame(CameraFrame& frame) {
+    if (!capabilities_.supports({kCameraFrameCapability, 1})) {
+        return make_error(HardwareErrorCode::unsupported_capability,
+                          "simulator does not provide camera.frame@1");
+    }
+    std::vector<std::uint8_t> body;
+    HardwareError error{};
+    if (!request(kReadCameraFrame, body, error)) {
+        return error;
+    }
+    constexpr std::size_t header_size = kNameSize + 4;
+    if (body.size() <= header_size ||
+        body.size() > static_cast<std::size_t>(kMaximumPayload) ||
+        read_u32(body.data() + kNameSize) != body.size() - header_size) {
+        return make_error(HardwareErrorCode::malformed_state,
+                          "simulator camera frame size is invalid");
+    }
+    std::string camera_id;
+    if (!read_name(body.data(), camera_id)) {
+        return make_error(HardwareErrorCode::malformed_state,
+                          "simulator camera identifier is invalid");
+    }
+    constexpr std::uint8_t png_signature[] = {
+        0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a
+    };
+    if (body.size() < header_size + sizeof(png_signature) ||
+        std::memcmp(body.data() + header_size, png_signature, sizeof(png_signature)) != 0) {
+        return make_error(HardwareErrorCode::malformed_state,
+                          "simulator camera frame is not a PNG image");
+    }
+    CameraFrame received{};
+    received.sample_time_monotonic_ns = monotonic_now_ns();
+    received.camera_id = std::move(camera_id);
+    received.media_type = "image/png";
+    received.data.assign(body.begin() + static_cast<std::ptrdiff_t>(header_size),
+                        body.end());
+    frame = std::move(received);
     return {};
 }
 

@@ -10,6 +10,7 @@ import sys
 
 
 ACTION_COMMAND_ARITY = {
+    "observe": (0, 0),
     "actions": (0, 1),
     "catalog": (0, 1),
     "action": (3, 3),
@@ -24,6 +25,9 @@ ACTION_ID_PATTERN = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 def main() -> int:
     host = os.environ.get("ASTEROID_QNX_HOST", "")
     remote_actionctl = os.environ.get("ASTEROID_QNX_ACTIONCTL", "/data/asteroid/bin/asteroid_actionctl")
+    remote_observationctl = os.environ.get(
+        "ASTEROID_QNX_OBSERVATIONCTL", "/data/asteroid/bin/asteroid_observationctl"
+    )
     ssh = os.environ.get("ASTEROID_SSH", "ssh")
     ssh_port = os.environ.get("ASTEROID_QNX_SSH_PORT", "22")
     if not HOST_PATTERN.fullmatch(host) or host.startswith("-"):
@@ -54,16 +58,23 @@ def main() -> int:
         if not valid:
             print("asteroid-qnx-ssh: invalid action or goal identifier", file=sys.stderr)
             return 2
-    if not remote_actionctl.startswith("/") or "\n" in remote_actionctl:
-        print("asteroid-qnx-ssh: ASTEROID_QNX_ACTIONCTL must be an absolute target path",
-              file=sys.stderr)
-        return 2
-    remote_args = {
-        "actions": "catalog",
-        "action": "execute",
-        "action-status": "status",
-    }.get(args[0], args[0])
-    remote_command = shlex.join([remote_actionctl, remote_args, *args[1:]])
+    if args[0] == "observe":
+        if not remote_observationctl.startswith("/") or "\n" in remote_observationctl:
+            print("asteroid-qnx-ssh: ASTEROID_QNX_OBSERVATIONCTL must be an absolute target path",
+                  file=sys.stderr)
+            return 2
+        remote_command = shlex.join([remote_observationctl, "capture"])
+    else:
+        if not remote_actionctl.startswith("/") or "\n" in remote_actionctl:
+            print("asteroid-qnx-ssh: ASTEROID_QNX_ACTIONCTL must be an absolute target path",
+                  file=sys.stderr)
+            return 2
+        remote_args = {
+            "actions": "catalog",
+            "action": "execute",
+            "action-status": "status",
+        }.get(args[0], args[0])
+        remote_command = shlex.join([remote_actionctl, remote_args, *args[1:]])
     command = [ssh, "-T", "-p", ssh_port, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", host,
                remote_command]
     identity = os.environ.get("ASTEROID_QNX_SSH_IDENTITY")

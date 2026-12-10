@@ -283,37 +283,38 @@ rejected wave under the default E-stop policy, and completed a bounded gripper
 action under a temporary simulation-only policy. The image does not auto-start
 services, and these checks do not validate physical hardware.
 
-## Separate H1 simulator and Asteroid processes
+## One-command H1 + MuJoCo test
 
-Boot QNX, then start the test fixture in the first terminal:
-
-```sh
-uv run --project tools/asteroid-cli asteroid robot boot h1-dev
-uv run --project tools/asteroid-cli asteroid test mujoco h1-dev
-```
-
-`asteroid test mujoco` launches the MuJoCo viewer/bridge and host observation
-service as separate processes, and remains in the foreground to manage their
-lifecycle. In a second terminal, connect the CLI to the QNX guest and the
-already-running test bridge:
+After installing and licensing QNX SDP 8.0 for x86_64 and installing `uv`, run
+this from the repository root:
 
 ```sh
-uv run --project tools/asteroid-cli asteroid robot control h1-dev --simulation-motion
+make mujoco
 ```
 
-Use `help` for the supported commands. Direct `wave`, `open`, `close`, and
-`gripper` commands dispatch bounded Asteroid actions and print QNX goal progress
-while the separate MuJoCo viewer displays simulated movement. The `ask`
-command uses the configured Gemini provider and observation service.
-Gemini credentials must already be configured on the host. The control command
-does not launch or stop MuJoCo or its observation service.
+The command initializes the default `h1-dev` workspace if needed, builds the
+QNX/QEMU image on first use, boots the guest, starts the host MuJoCo bridge and
+Asteroid observation adapter in the background, and opens the Asteroid action prompt in
+the current terminal. `uv run` installs/synchronizes the fixture dependencies
+on first use. Use `help`, `actions`, `wave`, `open`, `close`, `see`, or
+`ask <instruction>` at the prompt. Both `ask` and `listen` send the latest
+QNX Hardware Service camera image to Gemini; `see` requests a visual description and
+cannot dispatch robot motion. `ask` requires a Gemini credential; direct
+actions do not. The separate `asteroid start` virtual-reference profile has no
+camera and does not provide model vision.
 
-Motion is disabled by default. `--simulation-motion` creates a temporary
-permissive policy only for this H1 QEMU guest; the checked-in policy and image
-remain fail-closed. Never use this option with physical hardware. Quit the
-control session to stop its QNX services, and press Ctrl-C in the test terminal
-to stop the simulator and observation service. Stop QEMU separately with
-`asteroid robot stop h1-dev`. Live Gemini inference remains unverified.
+Enter `quit` or press Ctrl-C to stop the managed processes. The QNX guest is
+stopped automatically if this command started it; a guest that was already
+running is left running. The generated workspace and QNX image are reused on
+later runs. If `h1-dev` already belongs to a different profile, choose another
+ID, for example `asteroid test mujoco h1-mujoco`.
+
+The QNX Hardware Service connects to the host MuJoCo bridge over TCP port 7777.
+Camera frames and state pass through the QNX Hardware Service and Asteroid's
+observation client before reaching the broker; the host HTTP endpoint listens
+only on `127.0.0.1:7780`. Motion uses a temporary
+permissive policy in this QEMU test session only; it must never be used on
+physical hardware. Live Gemini inference remains unverified.
 
 QEMU serial-console output is available with:
 

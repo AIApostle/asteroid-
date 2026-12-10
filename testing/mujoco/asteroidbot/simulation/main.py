@@ -12,11 +12,13 @@ import mujoco
 import mujoco.viewer
 
 from . import profile, protocol
+from .imaging import encode_png
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROFILE_PATH = PROJECT_ROOT / "robot_profile.json"
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "models/humanoid/scene.xml"
 MODEL_PATH = DEFAULT_MODEL_PATH  # retained for callers that select the reference scene
+CAMERA_REFRESH_INTERVAL_NS = 200_000_000
 
 
 class MuJoCoRobot:
@@ -30,6 +32,23 @@ class MuJoCoRobot:
         self.model = mujoco.MjModel.from_xml_path(str(model_path))
         self.data = mujoco.MjData(self.model)
         self.lock = threading.RLock()
+        camera_config = self.profile.get("observation_camera", {})
+        if not isinstance(camera_config, dict):
+            raise ValueError("profile observation_camera must be an object")
+        self.camera_id = camera_config.get("id", "simulator-scene")
+        lookat = camera_config.get("lookat", [1.2, 0.0, 0.85])
+        if (not isinstance(self.camera_id, str) or not self.camera_id or
+                not isinstance(lookat, list) or len(lookat) != 3):
+            raise ValueError("profile observation camera configuration is invalid")
+        self.camera = mujoco.MjvCamera()
+        mujoco.mjv_defaultCamera(self.camera)
+        self.camera.lookat[:] = lookat
+        self.camera.distance = float(camera_config.get("distance", 5.4))
+        self.camera.azimuth = float(camera_config.get("azimuth", 140.0))
+        self.camera.elevation = float(camera_config.get("elevation", -18.0))
+        self.renderer = mujoco.Renderer(self.model, height=240, width=320)
+        self.camera_image = b""
+        self.camera_rendered_at_ns = 0
         simulation_control = self.profile.get("simulation_control", {})
         if not isinstance(simulation_control, dict):
             raise ValueError("profile simulation_control must be an object")
@@ -113,10 +132,27 @@ class MuJoCoRobot:
             if name in self.controlled_joints:
                 qpos_index = int(self.model.jnt_qposadr[joint_id])
                 self.position_targets[name] = float(self.data.qpos[qpos_index])
+        self._refresh_camera(force=True)
 
     def capabilities(self) -> list[tuple[str, int]]:
         return [(item["id"], int(item["interface_version"]))
                 for item in self.profile["capabilities"]]
+
+    def camera_frame(self) -> tuple[str, bytes]:
+        if ("camera.frame", 1) not in self.provided_capabilities:
+            raise protocol.ProtocolError("this robot profile has no camera.frame@1 capability")
+        with self.lock:
+            if not self.camera_image:
+                raise protocol.ProtocolError("simulator camera has not produced a frame")
+            return self.camera_id, self.camera_image
+
+    def _refresh_camera(self, *, force: bool = False) -> None:
+        now = time.monotonic_ns()
+        if not force and now - self.camera_rendered_at_ns < CAMERA_REFRESH_INTERVAL_NS:
+            return
+        self.renderer.update_scene(self.data, camera=self.camera)
+        self.camera_image = encode_png(self.renderer.render())
+        self.camera_rendered_at_ns = now
 
     def joint_state(self) -> bytes:
         samples: list[protocol.JointSample] = []
@@ -175,6 +211,7 @@ class MuJoCoRobot:
                 if fraction >= 1.0:
                     self.gripper_trajectory = None
             mujoco.mj_step(self.model, self.data)
+            self._refresh_camera()
 
     def command_joint_targets(self, duration_ns: int,
                               targets: list[protocol.JointSample]) -> None:
@@ -239,6 +276,9 @@ class SimulatorRequestHandler(socketserver.BaseRequestHandler):
                     body = robot.joint_state()
                 elif message_type == protocol.READ_GRIPPER_STATE:
                     body = robot.gripper_state()
+                elif message_type == protocol.READ_CAMERA_FRAME:
+                    camera_id, image = robot.camera_frame()
+                    body = protocol.encode_camera_frame(camera_id, image)
                 elif message_type == protocol.COMMAND_JOINT_TARGETS:
                     duration, targets = protocol.decode_joint_command(payload)
                     robot.command_joint_targets(duration, targets)
@@ -305,6 +345,7 @@ def run(args: argparse.Namespace) -> None:
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=2.0)
+        robot.renderer.close()
 
 
 def main() -> None:

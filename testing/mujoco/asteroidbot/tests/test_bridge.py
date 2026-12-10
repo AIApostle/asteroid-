@@ -71,7 +71,7 @@ class MuJoCoBridgeIntegrationTest(unittest.TestCase):
                 self.assertEqual(
                     capabilities,
                     [("manipulator", 1), ("joint_state_feedback", 1), ("gripper", 1),
-                     ("gripper.command", 1), ("motion.request", 1)],
+                     ("gripper.command", 1), ("motion.request", 1), ("camera.frame", 1)],
                 )
 
                 # QNX services may remain registered while waiting for a client.
@@ -91,6 +91,13 @@ class MuJoCoBridgeIntegrationTest(unittest.TestCase):
                     protocol.decode_response(message_type, response_payload))
                 self.assertAlmostEqual(opening, 0.044)
                 self.assertEqual(effort, 0.0)
+
+                connection.sendall(protocol.pack_frame(protocol.READ_CAMERA_FRAME))
+                message_type, response_payload = protocol.recv_frame(connection)
+                camera_id, png = protocol.decode_camera_frame(
+                    protocol.decode_response(message_type, response_payload))
+                self.assertEqual(camera_id, "simulator-scene")
+                self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         finally:
             server.shutdown()
             server.server_close()

@@ -13,6 +13,15 @@ constexpr char kGripperCapability[] = "gripper";
 constexpr char kGripperCommandCapability[] = "gripper.command";
 constexpr char kJointStateCapability[] = "joint_state_feedback";
 constexpr char kMotionRequestCapability[] = "motion.request";
+constexpr char kCameraFrameCapability[] = "camera.frame";
+
+struct CameraFrame {
+    std::uint32_t interface_version{1};
+    std::uint64_t sample_time_monotonic_ns{0};
+    std::string camera_id;
+    std::string media_type;
+    std::vector<std::uint8_t> data;
+};
 
 struct Capability {
     std::string id;
@@ -90,6 +99,10 @@ public:
     virtual HardwareError command_gripper(const GripperCommand&) {
         return {HardwareErrorCode::unsupported_capability,
                 "hardware adapter does not implement gripper commands"};
+    }
+    virtual HardwareError read_camera_frame(CameraFrame&) {
+        return {HardwareErrorCode::unsupported_capability,
+                "hardware adapter does not implement camera frames"};
     }
 };
 

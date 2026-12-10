@@ -236,6 +236,64 @@ def test_gemini_cloud_adapter_sends_key_and_returns_validated_action(
     assert opener.timeout == 7
 
 
+def test_gemini_observe_only_sends_camera_image_without_action_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opener = FakeOpener({
+        "candidates": [{
+            "content": {
+                "parts": [{
+                    "functionCall": {
+                        "name": "complete_task",
+                        "args": {
+                            "confidence": 0.8,
+                            "explanation": "A robot and a low barrier are visible.",
+                        },
+                    }
+                }]
+            }
+        }]
+    })
+    monkeypatch.setattr(vla.urllib.request, "build_opener", lambda *_: opener)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-a-real-credential")
+    provider = {
+        "id": "google.gemini-robotics-er-2-legacy",
+        "adapter": "google-gemini-er",
+        "model_role": "embodied_reasoner",
+        "model_id": "gemini-robotics-er-2-preview",
+        "endpoint": (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-robotics-er-2-preview:generateContent"
+        ),
+        "auth_env": "GEMINI_API_KEY",
+    }
+    image = base64.b64encode(b"camera-frame").decode("ascii")
+    request = _request()
+    request["observe_only"] = True
+    request["observation"]["images"] = [{
+        "camera_id": "simulator-scene",
+        "media_type": "image/png",
+        "data_base64": image,
+    }]
+
+    result = vla.call_provider(provider, request, timeout=7)
+
+    payload = json.loads(opener.request.data)
+    assert result["decision"] == "complete"
+    assert payload["tool_config"]["function_calling_config"]["allowed_function_names"] == [
+        "complete_task"
+    ]
+    image_part = next(
+        part
+        for part in payload["contents"][0]["parts"]
+        if "inline_data" in part
+    )
+    assert image_part["inline_data"] == {
+        "mime_type": "image/png",
+        "data": image,
+    }
+
+
 def test_gemini_cloud_adapter_reports_missing_key_without_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

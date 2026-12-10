@@ -18,6 +18,7 @@
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -210,6 +211,10 @@ int main(int argc, char** argv) {
     const auto maximum_retry_delay = std::chrono::seconds(5);
     auto next_reconnect = adapter ? std::chrono::steady_clock::time_point::max()
                                   : std::chrono::steady_clock::now() + retry_delay;
+    asteroid::hardware::CameraFrame cached_camera_frame{};
+    std::uint32_t cached_camera_frame_id = 0;
+    std::uint32_t next_camera_frame_id = 1;
+    auto camera_frame_expires = std::chrono::steady_clock::time_point::min();
     bool running = true;
     while (running) {
         if (!adapter && std::chrono::steady_clock::now() >= next_reconnect) {
@@ -357,7 +362,9 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-        } else if (request.payload_size != 0) {
+        } else if (request.payload_size != 0 &&
+                   request.operation != static_cast<std::uint32_t>(
+                       asteroid::ipc::Operation::read_camera_frame_chunk)) {
             set_failure(response, Status::invalid_message, "request payload is invalid for operation");
         } else if (request.operation == static_cast<std::uint32_t>(asteroid::ipc::Operation::health)) {
             if (!adapter) {
@@ -476,6 +483,86 @@ int main(int argc, char** argv) {
                 response.payload_size = sizeof(payload);
                 std::memcpy(response.payload, &payload, sizeof(payload));
             }
+            }
+        } else if (request.operation == static_cast<std::uint32_t>(
+                       asteroid::ipc::Operation::read_camera_frame_chunk)) {
+            struct _client_info client{};
+            if (ConnectClientInfo(info.scoid, &client, 0) != 0 ||
+                client.nd != ND_LOCAL_NODE ||
+                !identity_policy.has_permission(client.cred.euid, "camera.read")) {
+                set_failure(response, Status::unauthorized,
+                            "caller may not read camera frames");
+            } else if (request.payload_size !=
+                       sizeof(asteroid::hardware::qnx::CameraFrameChunkRequest)) {
+                set_failure(response, Status::invalid_message,
+                            "camera frame request payload is invalid");
+            } else if (!adapter->capabilities().supports(
+                           {asteroid::hardware::kCameraFrameCapability, 1})) {
+                set_failure(response, Status::unsupported_operation,
+                            "hardware adapter does not provide camera.frame@1");
+            } else {
+                asteroid::hardware::qnx::CameraFrameChunkRequest chunk_request{};
+                std::memcpy(&chunk_request, request.payload, sizeof(chunk_request));
+                const auto now = std::chrono::steady_clock::now();
+                if (chunk_request.frame_id == 0) {
+                    if (chunk_request.offset != 0) {
+                        set_failure(response, Status::invalid_message,
+                                    "new camera frame must start at offset zero");
+                    } else {
+                        asteroid::hardware::CameraFrame frame{};
+                        error = adapter->read_camera_frame(frame);
+                        if (error.code != HardwareErrorCode::none) {
+                            mark_adapter_failure(adapter, error, next_reconnect);
+                            set_failure(response, Status::service_unavailable,
+                                        error.detail.c_str());
+                        } else if (frame.interface_version != 1 ||
+                                   frame.data.empty() ||
+                                   frame.data.size() > 4 * 1024 * 1024 ||
+                                   frame.media_type != "image/png" ||
+                                   frame.camera_id.empty() ||
+                                   frame.camera_id.size() >= asteroid::hardware::qnx::kIdentifierBytes) {
+                            set_failure(response, Status::invalid_message,
+                                        "hardware adapter returned an invalid camera frame");
+                        } else {
+                            cached_camera_frame = std::move(frame);
+                            cached_camera_frame_id = next_camera_frame_id++;
+                            if (next_camera_frame_id == 0) next_camera_frame_id = 1;
+                            camera_frame_expires = now + std::chrono::seconds(30);
+                            chunk_request.frame_id = cached_camera_frame_id;
+                        }
+                    }
+                }
+                if (response.status == static_cast<std::uint32_t>(Status::ok)) {
+                    if (chunk_request.frame_id != cached_camera_frame_id ||
+                        now > camera_frame_expires ||
+                        chunk_request.offset > cached_camera_frame.data.size()) {
+                        set_failure(response, Status::invalid_message,
+                                    "camera frame id or offset is invalid or expired");
+                    } else {
+                        asteroid::hardware::qnx::CameraFrameChunkPayload payload{};
+                        payload.frame_id = cached_camera_frame_id;
+                        payload.total_size = static_cast<std::uint32_t>(
+                            cached_camera_frame.data.size());
+                        payload.offset = chunk_request.offset;
+                        payload.sample_time_monotonic_ns =
+                            cached_camera_frame.sample_time_monotonic_ns;
+                        const std::size_t remaining =
+                            cached_camera_frame.data.size() - chunk_request.offset;
+                        payload.chunk_size = static_cast<std::uint32_t>(std::min(
+                            remaining, asteroid::hardware::qnx::kCameraFrameChunkBytes));
+                        if (!copy_wire_name(payload.camera_id, cached_camera_frame.camera_id) ||
+                            !copy_wire_name(payload.media_type, cached_camera_frame.media_type)) {
+                            set_failure(response, Status::invalid_message,
+                                        "camera metadata exceeds the IPC schema");
+                        } else {
+                            std::copy_n(
+                                cached_camera_frame.data.data() + chunk_request.offset,
+                                payload.chunk_size, payload.bytes);
+                            response.payload_size = sizeof(payload);
+                            std::memcpy(response.payload, &payload, sizeof(payload));
+                        }
+                    }
+                }
             }
         } else {
             set_failure(response, Status::unsupported_operation, "unsupported hardware operation");

@@ -24,6 +24,7 @@ enum class Operation : std::uint32_t {
     action_query = 41,
     command_gripper = 15,
     validate_gripper = 16,
+    read_camera_frame_chunk = 17,
 };
 
 enum class Status : std::uint32_t {

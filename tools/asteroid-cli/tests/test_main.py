@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import json
 import io
+import json
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
+from asteroid_cli import host_audio as host_audio_module
 from asteroid_cli import main
 
 runner = CliRunner()
@@ -250,13 +252,15 @@ def test_interactive_help_explains_action_ids_and_uses_active_catalog(
                     },
                 }
             ]
-        }
+        },
+        vision_available=True,
     )
 
     output = capsys.readouterr().out
     assert "action <id> <JSON object>" in output
     assert "humanoid.arms.raise: Raise both arms." in output
     assert "wave [1-3]" not in output
+    assert "see" in output
 
 
 def test_gemini_wait_shows_spinner_on_interactive_terminal(
@@ -335,7 +339,7 @@ def test_microphone_capture_uses_mono_16khz_pcm(
     monkeypatch.setattr(main.sys, "stdin", fake_stdin)
     monkeypatch.setattr("builtins.input", lambda _prompt: "")
     monkeypatch.setattr(
-        main.select, "select", lambda *_args: ([fake_stdin], [], [])
+        host_audio_module.select, "select", lambda *_args: ([fake_stdin], [], [])
     )
 
     audio = main._capture_microphone_audio()
@@ -386,6 +390,45 @@ def test_gemini_voice_request_omits_observation_service_and_encodes_pcm(
     }
     assert request["observation"]["state"]["source"] == "virtual_reference_no_physics"
     assert "--observation-url" not in captured["command"]
+
+
+def test_observe_only_request_uses_camera_service_without_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = main.RobotConfig(
+        robot_id="h1-dev",
+        profile=tmp_path / "profile.json",
+        safety_policy=tmp_path / "safety.conf",
+        ssh_public_key=tmp_path / "id_ed25519.pub",
+        profile_id="unitree.h1.reference",
+    )
+    captured: dict[str, object] = {}
+
+    def fake_run(
+        command: list[str], **_kwargs: object
+    ) -> main.subprocess.CompletedProcess[str]:
+        captured["command"] = command
+        captured["request"] = json.loads(
+            Path(command[2]).read_text(encoding="utf-8")
+        )
+        return main.subprocess.CompletedProcess(command, 0, "{}", "")
+
+    monkeypatch.setattr(main.subprocess, "run", fake_run)
+
+    main._run_gemini_request(
+        config,
+        "192.0.2.10",
+        "Describe the camera view.",
+        observation_service=True,
+        observe_only=True,
+    )
+
+    command = captured["command"]
+    request = captured["request"]
+    assert request["observe_only"] is True
+    assert "--observation-url" in command
+    assert "--observe-only" in command
+    assert "--dispatch" not in command
 
 
 def test_speech_output_uses_host_tts_without_shell(
@@ -482,56 +525,204 @@ def test_typed_ask_speaks_the_gemini_result(
     assert requests[0]["observation_service"] is False
 
 
-def test_mujoco_test_command_owns_fixture_process_lifecycle(
+def test_mujoco_test_command_runs_complete_h1_session_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    config = SimpleNamespace(robot_id="h1-local")
-    started: list[tuple[str, tuple[object, ...]]] = []
+    config = SimpleNamespace(robot_id="h1-dev")
+    workspace = tmp_path / "h1-dev"
+    image_workspace = workspace / "image"
+    image_workspace.mkdir(parents=True)
+    started: list[str] = []
     stopped: list[object] = []
+    events: list[str] = []
 
     class Process:
         returncode = 0
 
-        def __init__(self, exits_after_first_poll: bool = False) -> None:
-            self.poll_count = 0
-            self.exits_after_first_poll = exits_after_first_poll
-
         def poll(self) -> int | None:
-            self.poll_count += 1
-            if self.exits_after_first_poll and self.poll_count > 1:
-                return 0
             return None
 
         def wait(self, timeout: float | None = None) -> None:
             del timeout
 
-    simulator = Process(exits_after_first_poll=True)
+    simulator = Process()
     observation = Process()
+    monkeypatch.setattr(main, "PACKAGE_MODE", False)
+    monkeypatch.setattr(main, "_require_qnx_environment", lambda: ({}, Path("/qnx")))
     monkeypatch.setattr(
-        main, "_read_robot_config", lambda _robot_id: (config, tmp_path, tmp_path)
+        main,
+        "_ensure_mujoco_robot",
+        lambda robot_id: (
+            events.append(f"configure:{robot_id}") or config,
+            workspace,
+            image_workspace,
+        ),
+    )
+
+    def build_image(robot_id: str) -> None:
+        events.append(f"build:{robot_id}")
+        output = image_workspace / "output"
+        output.mkdir()
+        (output / "disk-qemu.vmdk").touch()
+
+    monkeypatch.setattr(main, "_image_build", build_image)
+    monkeypatch.setattr(
+        main, "_boot_guest", lambda robot_id: events.append(f"boot:{robot_id}")
     )
     monkeypatch.setattr(main, "_robot_ip", lambda _robot_id: "192.0.2.10")
+    monkeypatch.setattr(
+        main,
+        "_wait_for_guest_ssh",
+        lambda robot_id, address: events.append(f"ssh:{robot_id}:{address}"),
+    )
     monkeypatch.setattr(
         main, "_host_address_for_guest", lambda _address: "192.0.2.1"
     )
     monkeypatch.setattr(
         main,
         "_start_mujoco",
-        lambda *args: started.append(("mujoco", args)) or simulator,
+        lambda *_args: started.append("mujoco") or simulator,
     )
     monkeypatch.setattr(
         main,
         "_start_observation_service",
-        lambda *args: started.append(("observation", args)) or observation,
+        lambda *_args: started.append("observation") or observation,
+    )
+    monkeypatch.setattr(
+        main,
+        "robot_control",
+        lambda robot_id, simulation_motion: events.append(
+            f"control:{robot_id}:{simulation_motion}"
+        ),
     )
     monkeypatch.setattr(main, "_stop_process", stopped.append)
-    monkeypatch.setattr(main.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        main, "_stop_guest", lambda robot_id: events.append(f"stop:{robot_id}")
+    )
 
-    result = runner.invoke(main.app, ["test", "mujoco", "h1-local"])
+    result = runner.invoke(main.app, ["test", "mujoco"])
 
     assert result.exit_code == 0, result.output
-    assert [name for name, _ in started] == ["mujoco", "observation"]
+    assert started == ["mujoco", "observation"]
+    assert events == [
+        "configure:h1-dev",
+        "build:h1-dev",
+        "boot:h1-dev",
+        "ssh:h1-dev:192.0.2.10",
+        "control:h1-dev:True",
+        "stop:h1-dev",
+    ]
     assert stopped == [observation, simulator]
+
+
+def test_ensure_mujoco_robot_creates_profile_and_local_ssh_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "source"
+    fixture = root / "testing/mujoco/asteroidbot"
+    fixture.mkdir(parents=True)
+    profile = fixture / "robot_profile.json"
+    profile.write_text("{}", encoding="utf-8")
+    safety_policy = fixture / "safety_policy.conf"
+    safety_policy.write_text("fail-closed\n", encoding="utf-8")
+    robot_root = tmp_path / "state/robots"
+    workspace = robot_root / "h1-dev"
+    commands: list[list[str]] = []
+    configurations: list[tuple[object, ...]] = []
+    config = SimpleNamespace(robot_id="h1-dev")
+
+    def fake_run(command: list[str], **_kwargs: object) -> None:
+        commands.append(command)
+        private_key = Path(command[-1])
+        private_key.write_text("private", encoding="utf-8")
+        private_key.with_suffix(".pub").write_text("public\n", encoding="utf-8")
+
+    def fake_create(*args: object, **kwargs: object) -> None:
+        configurations.append((*args, kwargs))
+        (workspace / "robot.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(main, "ROOT", root)
+    monkeypatch.setattr(main, "ROBOT_ROOT", robot_root)
+    monkeypatch.setattr(main, "PACKAGE_MODE", False)
+    monkeypatch.setattr(main, "_run", fake_run)
+    monkeypatch.setattr(main, "_create_robot_configuration", fake_create)
+    monkeypatch.setattr(
+        main,
+        "_read_robot_config",
+        lambda _robot_id: (config, workspace, workspace / "image"),
+    )
+
+    result = main._ensure_mujoco_robot("h1-dev")
+
+    assert result == (config, workspace, workspace / "image")
+    assert commands[0][0:4] == ["ssh-keygen", "-q", "-t", "ed25519"]
+    assert configurations == [
+        (
+            "h1-dev",
+            profile,
+            safety_policy,
+            workspace / "id_ed25519.pub",
+            {"allow_generated_key_workspace": True},
+        )
+    ]
+
+
+def test_mujoco_test_leaves_a_previously_running_guest_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = SimpleNamespace(robot_id="h1-dev")
+    workspace = tmp_path / "h1-dev"
+    image_workspace = workspace / "image"
+    output = image_workspace / "output"
+    output.mkdir(parents=True)
+    (output / "disk-qemu.vmdk").touch()
+    (output / "qemu.pid").write_text(str(os.getpid()), encoding="ascii")
+    manifest = image_workspace / "local/snippets/data_files.custom"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "[type=file] asteroid/bin/asteroid_observationctl=/build/asteroid_observationctl\n",
+        encoding="utf-8",
+    )
+    stopped_processes: list[object] = []
+
+    class Process:
+        returncode = 0
+
+        def poll(self) -> int | None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> None:
+            del timeout
+
+    process = Process()
+    monkeypatch.setattr(main, "PACKAGE_MODE", False)
+    monkeypatch.setattr(main, "_require_qnx_environment", lambda: ({}, Path("/qnx")))
+    monkeypatch.setattr(
+        main,
+        "_ensure_mujoco_robot",
+        lambda _robot_id: (config, workspace, image_workspace),
+    )
+    monkeypatch.setattr(
+        main, "_boot_guest", lambda _robot_id: pytest.fail("guest should be reused")
+    )
+    monkeypatch.setattr(
+        main, "_robot_ip", lambda _robot_id: "192.0.2.10"
+    )
+    monkeypatch.setattr(main, "_wait_for_guest_ssh", lambda *_args: None)
+    monkeypatch.setattr(main, "_host_address_for_guest", lambda _address: "192.0.2.1")
+    monkeypatch.setattr(main, "_start_mujoco", lambda *_args: process)
+    monkeypatch.setattr(main, "_start_observation_service", lambda *_args: process)
+    monkeypatch.setattr(main, "robot_control", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(main, "_stop_process", stopped_processes.append)
+    monkeypatch.setattr(
+        main, "_stop_guest", lambda _robot_id: pytest.fail("existing guest must remain")
+    )
+
+    result = runner.invoke(main.app, ["test", "mujoco"])
+
+    assert result.exit_code == 0, result.output
+    assert "Reusing running QEMU process" in result.output
+    assert stopped_processes == [process, process]
 
 
 def test_robot_control_connects_to_fixture_without_starting_it(

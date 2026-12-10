@@ -19,7 +19,7 @@ Each request and response is one frame:
 | Magic | 4 bytes | ASCII `ASTR` |
 | Version | u16 | `1` |
 | Message type | u16 | Request type, or request type with response bit `0x8000` |
-| Payload size | u32 | Number of payload bytes, maximum 4096 |
+| Payload size | u32 | Number of payload bytes, maximum 4 MiB |
 | Payload | variable | Message-specific content |
 
 The server closes malformed or truncated connections. Every response payload
@@ -35,11 +35,18 @@ short UTF-8 diagnostic; a successful response contains the message body.
 | 3 | `READ_GRIPPER_STATE` | empty | opening meters f64, effort newtons f64 |
 | 4 | `COMMAND_JOINT_TARGETS` | duration ns u64, count u16, then entries (`joint name[32]`, target position f64, target velocity f64) | empty |
 | 5 | `COMMAND_GRIPPER` | duration ns u64, target opening meters f64 | empty |
+| 6 | `READ_CAMERA_FRAME` | empty | camera id `name[32]`, image size u32, PNG bytes |
 
 Names are ASCII, null-padded to 32 bytes, and must fit in 31 bytes. Joint-state
 positions are radians and velocities are radians per second. The gripper's
 opening is meters. The reference model has no force sensor; it reports zero
 effort and does not claim that effort was measured.
+
+The test H1 profile advertises `camera.frame@1`. Its 320 × 240 scene camera is
+rendered by the MuJoCo simulation loop and returned as a bounded PNG frame.
+The QNX Hardware Service caches one returned frame briefly and serves it to
+Asteroid clients through fixed-size, permission-checked IPC chunks; image bytes
+do not bypass QNX on their way to the host observation broker.
 
 Command requests require a duration from 1 ms through 60 s and exactly the 19
 humanoid joint names in profile order. Targets must fit the MuJoCo model's joint

@@ -32,6 +32,7 @@ if [ ! -x "$build_dir/asteroid_supervisor" ] ||
    [ ! -x "$build_dir/asteroid_virtual_hardware_service" ] ||
    [ ! -x "$build_dir/asteroid_safety_service" ] ||
    [ ! -x "$build_dir/asteroid_actionctl" ] ||
+   [ ! -x "$build_dir/asteroid_observationctl" ] ||
    [ ! -x "$build_dir/asteroid_humanoid_wave_action" ] ||
    [ ! -x "$build_dir/asteroid_profile_motion_action" ] ||
    [ ! -x "$build_dir/asteroid_gripper_action" ] ||
