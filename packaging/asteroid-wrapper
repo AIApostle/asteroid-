@@ -4,6 +4,11 @@ set -eu
 export ASTEROID_ROOT=/opt/asteroid
 export ASTEROID_PACKAGE_MODE=1
 export ASTEROID_STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/asteroid"
-export PYTHONPATH="/opt/asteroid/python${PYTHONPATH:+:$PYTHONPATH}"
+python_minor=$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+case "$python_minor" in
+    3.12|3.13|3.14) ;;
+    *) echo "Asteroid supports system Python 3.12–3.14; found $python_minor" >&2; exit 1 ;;
+esac
+export PYTHONPATH="/opt/asteroid/python/$python_minor${PYTHONPATH:+:$PYTHONPATH}"
 
-exec /usr/bin/python3.12 -c 'from asteroid_cli.main import app; app()' "$@"
+exec /usr/bin/python3 -c 'from asteroid_cli.main import app; app()' "$@"

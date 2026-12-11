@@ -1,5 +1,25 @@
 # Asteroid implementation status
 
+## Asteroid Developer host GUI increment (2026-12-11)
+
+A native C++17/Qt 6/QML desktop workspace is packaged as `asteroid-developer` with a desktop
+launcher. It stores per-project metadata, displays the selected virtual robot
+profile and Safety policy, runs the existing profile validator, and manages a
+project-isolated QNX/QEMU virtual reference session. Playground commands and
+the deterministic local demo selector use the runtime's advertised actions and
+existing Safety path. The selector is a fixed command mapper, not a VLA model.
+Host tests and a source GUI smoke check passed. An isolated QNX/QEMU session
+booted five services, completed a wave action, and shut down; the new GUI
+package has not been installed or exercised on a clean Ubuntu machine.
+The package launchers now select the system Python minor version and matching
+bundled native dependencies for Python 3.12–3.14. The extracted package's
+imports passed with all three versions; the native Qt GUI starts independently of Python. APT declares Qt/QML, QEMU, QEMU utilities, and SSH dependencies. The separate CLI credential wizard still uses `python3-tk`.
+MuJoCo packaging, actual humanoid physics, editable hardware configuration,
+image building from the GUI, detailed telemetry, and a GUI Safety rejection
+demo remain outstanding. See
+`docs/development/asteroid-developer-assessment.md` and
+`docs/development/asteroid-developer.md`.
+
 **Checkpoint:** 2026-12-09
 **Product baseline:** `PRD.md` 0.1, with humanoid platform actions governed by
 [Decision 0009](decisions/0009-humanoid-platform-actions.md) and the separate

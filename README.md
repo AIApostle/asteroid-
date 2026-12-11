@@ -145,25 +145,34 @@ This repository does not yet include a public demonstration video.
 
 ## First-time setup on Ubuntu
 
+Asteroid Developer is the Linux desktop workspace for robot projects. The
+current GUI supports project creation, inspection of the packaged virtual
+profile and Safety policy, real profile validation, managed QNX/QEMU reference
+startup, and catalog actions. The virtual reference has no humanoid physics.
+See [Asteroid Developer development status](docs/development/asteroid-developer.md)
+for implemented and pending workflow details.
+
 For a concise install-and-run guide suitable for GitHub Release downloads, see
 the [Asteroid Quickstart](QUICKSTART.md).
 
 The Ubuntu x86_64 installer includes the Asteroid CLI and a prebuilt QNX/QEMU
 reference image. You do not need the QNX SDK to use this packaged reference.
-This `.deb` targets Ubuntu 24.04 amd64 with Python 3.12 and working KVM.
+This `.deb` targets Ubuntu 24.04 amd64 with working KVM. It bundles Python
+dependencies for system Python 3.12, 3.13, and 3.14; the Debian package
+uses a native C++/Qt 6 desktop GUI; `python3-tk` remains required for the separate CLI credential wizard.
 Other operating systems, CPU architectures, and Debian-family releases are not
 validated by this package.
 Download the `.deb`, open a terminal in its download directory, and install it:
 
 ```sh
-sudo apt install ./asteroid_0.1.0_amd64.deb
+sudo apt install ./asteroid_0.1.1_amd64.deb
 asteroid setup
 asteroid start
 ```
 
 Replace the example package name with the version you downloaded. APT installs
 the package's declared runtime dependencies as part of this command, including
-QEMU, SSH, the desktop credential manager, Tk, PortAudio, eSpeak NG, and
+QEMU, SSH, Qt/QML, the desktop credential manager, Tk for the CLI credential wizard, PortAudio, eSpeak NG, and
 Asteroid's bundled Python libraries. `asteroid setup` checks the host tools, bundled image, AI registry, audio
 software, and webcam library; it does not boot the guest or prove that a
 microphone, webcam, or network connection is available.
@@ -192,14 +201,18 @@ environment available, rebuild it with:
 ASTEROID_QNX_REDISTRIBUTION_AUTHORIZED=yes tools/scripts/build-deb.sh
 ```
 
-This writes `dist/asteroid_0.1.0_amd64.deb`. The release builder creates a
+This writes `dist/asteroid_0.1.1_amd64.deb`. The release builder creates a
 fresh virtual-reference QNX image; it does not include the separate MuJoCo
 fixture. It requires the QNX SDK and valid rights to redistribute the QNX
-components. To reinstall that package later, run this from the repository
-root:
+components.
+The release build must use Ubuntu 24.04's Qt 6.4 development libraries so the
+native Developer app runs on the documented target. The build script rejects
+newer Qt symbols in the resulting binary.
+
+To reinstall that package later, run this from the repository root:
 
 ```sh
-sudo apt install --reinstall ./dist/asteroid_0.1.0_amd64.deb
+sudo apt install --reinstall ./dist/asteroid_0.1.1_amd64.deb
 ```
 
 For source-checkout development, `asteroid start` builds its QNX image on the
@@ -656,7 +669,7 @@ public at <https://github.com/AIApostle/asteroid->, but the generated `.deb` is
 under the ignored `dist/` directory and is not automatically uploaded when
 source code is pushed. A maintainer with authorized QNX redistribution rights
 can build the package with `tools/scripts/build-deb.sh`, create a release (for
-example, tag `v0.1.0`), and attach `dist/asteroid_0.1.0_amd64.deb` to it. Include
+example, tag `v0.1.1`), and attach `dist/asteroid_0.1.1_amd64.deb` to it. Include
 a SHA-256 checksum and release notes; do not commit generated VM state, SSH
 keys, or credentials.
 
@@ -664,7 +677,7 @@ After publishing, link the release from this README and give users the asset
 download URL. They can install it without Git:
 
 ```sh
-sudo apt install ./asteroid_0.1.0_amd64.deb
+sudo apt install ./asteroid_0.1.1_amd64.deb
 asteroid setup
 asteroid start
 ```

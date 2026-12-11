@@ -1,4 +1,4 @@
-# Asteroid 0.1.0 Quickstart
+# Asteroid 0.1.1 Quickstart
 
 Asteroid is an early-stage robotics platform. This installer runs its QNX
 virtual reference in QEMU; it does not control physical robot hardware.
@@ -14,12 +14,12 @@ packaged reference.
 
 ## Install
 
-Download `asteroid_0.1.0_amd64.deb` from the GitHub Release, open a terminal in
+Download `asteroid_0.1.1_amd64.deb` from the GitHub Release, open a terminal in
 the download folder, and install it with APT:
 
 ```sh
 cd ~/Downloads
-sudo apt install ./asteroid_0.1.0_amd64.deb
+sudo apt install ./asteroid_0.1.1_amd64.deb
 ```
 
 APT installs the package's declared dependencies. Then run Asteroid as your
@@ -30,10 +30,16 @@ asteroid setup
 asteroid start
 ```
 
+The package also installs **Asteroid Developer** in the application launcher.
+Open it there, or run `asteroid-developer`, to create a robot project, inspect
+its configuration, validate its profile and Safety policy, and manage the
+QNX/QEMU virtual reference from the GUI. The existing `asteroid` CLI remains
+available for advanced workflows.
+
 Installer SHA-256:
 
 ```text
-48c202b4b7208f6fe1aa601a979b9d6272cc8cce77770fef799fe19d895df2f1
+c6ff83e4a7516b4f629d92d55e338e998edcbd6895452a73808e7fd5fa160465
 ```
 
 This rebuilt package includes the webcam vision integration described below.

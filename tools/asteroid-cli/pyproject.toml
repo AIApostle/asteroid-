@@ -1,6 +1,6 @@
 [project]
 name = "asteroid-cli"
-version = "0.1.0"
+version = "0.1.1"
 description = "Host-side development and virtual robot tooling for Asteroid"
 requires-python = ">=3.12"
 dependencies = [

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Asteroid Developer
+Comment=Configure and develop Asteroid robot projects
+Exec=asteroid-developer
+Icon=asteroid-developer
+Terminal=false
+Categories=Development;

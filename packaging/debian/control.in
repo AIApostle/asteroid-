@@ -4,7 +4,7 @@ Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: Asteroid maintainers <maintainers@asteroid.dev>
-Depends: python3.12 (>= 3.12), python3-tk, libsecret-1-0, gnome-keyring, libportaudio2, espeak-ng, qemu-system-x86, qemu-utils, openssh-client
+Depends: python3 (>= 3.12), python3 (<< 3.15), python3-tk, libsecret-1-0, gnome-keyring, libportaudio2, espeak-ng, qemu-system-x86, qemu-utils, openssh-client, libqt6core6t64, libqt6gui6t64 | libqt6gui6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window
 Description: Asteroid QNX virtual humanoid reference runtime
  Asteroid provides a host CLI and a prebuilt QNX x86_64 reference image.
  Image builds require an Asteroid source checkout and the QNX SDK.

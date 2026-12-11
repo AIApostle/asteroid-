@@ -69,6 +69,24 @@ app.add_typer(test_app, name="test")
 host_audio = HostAudioAdapter()
 
 
+@app.command("developer")
+def developer() -> None:
+    """Open the Asteroid Developer desktop workspace."""
+    executable = shutil.which("asteroid-developer")
+    if executable is None:
+        source_binary = ROOT / "build/asteroid-developer/asteroid-developer"
+        if source_binary.is_file():
+            executable = str(source_binary)
+    if executable is None:
+        typer.echo("Asteroid Developer is not built. Run the Qt/CMake build first.", err=True)
+        raise typer.Exit(1)
+    try:
+        raise typer.Exit(subprocess.call([executable]))
+    except OSError as error:
+        typer.echo(f"Could not open Asteroid Developer: {error}", err=True)
+        raise typer.Exit(1) from error
+
+
 @dataclass(frozen=True)
 class RobotConfig:
     robot_id: str
@@ -2033,10 +2051,15 @@ def start(
     robot_id: Annotated[
         str, typer.Argument(help="Local virtual robot workspace to start.")
     ] = "asteroid-dev",
+    configure_ai: Annotated[
+        bool, typer.Option("--configure-ai/--no-configure-ai",
+                           help="Offer Gemini credential setup before starting.")
+    ] = True,
 ) -> None:
     """Build if needed, boot the virtual QNX reference, and open its CLI."""
     try:
-        _ensure_gemini_configured_for_start()
+        if configure_ai:
+            _ensure_gemini_configured_for_start()
         _validate_robot_id(robot_id)
         workspace = ROBOT_ROOT / robot_id
         workspace.mkdir(parents=True, exist_ok=True)

@@ -5,7 +5,6 @@ repo_root=$(git rev-parse --show-toplevel)
 output_dir=${1:-"$repo_root/dist"}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo_root/tools/asteroid-cli/pyproject.toml" | head -n 1)
 qnx_env_script=${QNX_ENV_SCRIPT:-"$HOME/qnx800/qnxsdp-env.sh"}
-package_python=/usr/bin/python3.12
 
 if [[ -z "$version" ]]; then
     echo "Could not read the CLI version from pyproject.toml." >&2
@@ -17,10 +16,6 @@ if [[ "${ASTEROID_QNX_REDISTRIBUTION_AUTHORIZED:-}" != "yes" ]]; then
 fi
 if [[ ! -f "$qnx_env_script" ]]; then
     echo "QNX environment script not found: $qnx_env_script" >&2
-    exit 1
-fi
-if [[ ! -x "$package_python" ]]; then
-    echo "Python 3.12 is required to build the Ubuntu 24.04 package: $package_python" >&2
     exit 1
 fi
 
@@ -54,8 +49,10 @@ image_workspace="$state_root/robots/release-template/image"
 package_root="$temporary/package"
 runtime_output="$package_root/opt/asteroid/runtime/qnx-reference/output"
 python_target="$package_root/opt/asteroid/python"
+developer_build="$temporary/asteroid-developer-build"
 mkdir -p "$runtime_output" "$python_target" "$package_root/DEBIAN" \
-    "$package_root/usr/bin" "$package_root/usr/share/doc/asteroid"
+    "$package_root/usr/bin" "$package_root/usr/share/doc/asteroid" \
+    "$package_root/usr/share/applications" "$package_root/usr/share/icons/hicolor/scalable/apps"
 
 for name in disk-qemu.vmdk disk-qemu ifs.bin; do
     if [[ ! -f "$image_output/$name" ]]; then
@@ -80,12 +77,25 @@ if [[ -z "$wheel" ]]; then
     echo "The Asteroid CLI wheel was not produced." >&2
     exit 1
 fi
-uv pip install --target "$python_target" --python "$package_python" \
-    --requirement "$temporary/requirements.txt" \
-    "$wheel"
+for python_minor in 3.12 3.13 3.14; do
+    package_python=$(uv python find "$python_minor")
+    uv pip install --target "$python_target/$python_minor" --python "$package_python" \
+        --requirement "$temporary/requirements.txt" \
+        "$wheel"
+done
 
 mkdir -p "$package_root/opt/asteroid/profiles" "$package_root/opt/asteroid/tools" \
-    "$package_root/opt/asteroid/ai"
+    "$package_root/opt/asteroid/ai" "$package_root/opt/asteroid/bin"
+cmake -S "$repo_root/tools/asteroid-developer" -B "$developer_build" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON -DBUILD_TESTING=OFF
+cmake --build "$developer_build" --parallel
+highest_qt_minor=$(readelf --version-info "$developer_build/asteroid-developer" \
+    | grep -oE 'Qt_6\.[0-9]+' | cut -d. -f2 | sort -nr | head -n1 || true)
+if [[ -n "$highest_qt_minor" && "$highest_qt_minor" -gt 4 ]]; then
+    echo "Qt build requires 6.$highest_qt_minor; build the release with Ubuntu 24.04 Qt 6.4 for package compatibility." >&2
+    exit 1
+fi
+install -m 0755 "$developer_build/asteroid-developer" "$package_root/opt/asteroid/bin/asteroid-developer"
 cp -a "$repo_root/profiles/virtual-humanoid" "$package_root/opt/asteroid/profiles/"
 cp -a "$repo_root/ai/vla" "$package_root/opt/asteroid/ai/"
 for name in asteroid-profile asteroid_profile.py asteroid-qnx-ssh asteroid_task_broker.py asteroid_vla.py; do
@@ -93,6 +103,9 @@ for name in asteroid-profile asteroid_profile.py asteroid-qnx-ssh asteroid_task_
 done
 install -m 0755 "$repo_root/packaging/asteroid-wrapper" "$package_root/usr/bin/asteroid"
 install -m 0755 "$repo_root/packaging/asteroid-setup-wrapper" "$package_root/usr/bin/asteroid-setup"
+install -m 0755 "$repo_root/packaging/asteroid-developer-wrapper" "$package_root/usr/bin/asteroid-developer"
+install -m 0644 "$repo_root/packaging/asteroid-developer.desktop" "$package_root/usr/share/applications/asteroid-developer.desktop"
+install -m 0644 "$repo_root/packaging/asteroid-developer.svg" "$package_root/usr/share/icons/hicolor/scalable/apps/asteroid-developer.svg"
 mkdir -p "$package_root/usr/share/doc/asteroid"
 install -m 0644 "$repo_root/packaging/qnx-notice.txt" "$package_root/usr/share/doc/asteroid/QNX-NOTICE"
 install -m 0644 "$repo_root/packaging/qnx-notice.txt" "$package_root/usr/share/doc/asteroid/copyright"
@@ -104,8 +117,10 @@ find "$package_root" -type d -exec chmod 0755 {} +
 find "$package_root" -type f -exec chmod 0644 {} +
 chmod 0755 "$package_root/usr/bin/asteroid" \
     "$package_root/usr/bin/asteroid-setup" \
+    "$package_root/usr/bin/asteroid-developer" \
     "$package_root/opt/asteroid/tools/asteroid-profile" \
-    "$package_root/opt/asteroid/tools/asteroid-qnx-ssh"
+    "$package_root/opt/asteroid/tools/asteroid-qnx-ssh" \
+    "$package_root/opt/asteroid/bin/asteroid-developer"
 mkdir -p "$output_dir"
-dpkg-deb --build --root-owner-group "$package_root" "$output_dir/asteroid_${version}_amd64.deb"
+dpkg-deb --build --root-owner-group -Zzstd -z1 "$package_root" "$output_dir/asteroid_${version}_amd64.deb"
 echo "Built $output_dir/asteroid_${version}_amd64.deb"
