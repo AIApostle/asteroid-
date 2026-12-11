@@ -5,7 +5,7 @@ virtual reference in QEMU; it does not control physical robot hardware.
 
 ## Requirements
 
-- Ubuntu 24.04 or newer, amd64
+- Ubuntu 24.04, amd64
 - Hardware virtualization available to your user through `/dev/kvm`
 - Internet access to download the package and its system dependencies
 
@@ -33,7 +33,7 @@ asteroid start
 Installer SHA-256:
 
 ```text
-db59452a2a7424e0f919d52e187b3c7c9c8a0477a075eaf0fef3a21505193151
+48c202b4b7208f6fe1aa601a979b9d6272cc8cce77770fef799fe19d895df2f1
 ```
 
 This rebuilt package includes the webcam vision integration described below.

@@ -5,6 +5,7 @@ repo_root=$(git rev-parse --show-toplevel)
 output_dir=${1:-"$repo_root/dist"}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo_root/tools/asteroid-cli/pyproject.toml" | head -n 1)
 qnx_env_script=${QNX_ENV_SCRIPT:-"$HOME/qnx800/qnxsdp-env.sh"}
+package_python=/usr/bin/python3.12
 
 if [[ -z "$version" ]]; then
     echo "Could not read the CLI version from pyproject.toml." >&2
@@ -16,6 +17,10 @@ if [[ "${ASTEROID_QNX_REDISTRIBUTION_AUTHORIZED:-}" != "yes" ]]; then
 fi
 if [[ ! -f "$qnx_env_script" ]]; then
     echo "QNX environment script not found: $qnx_env_script" >&2
+    exit 1
+fi
+if [[ ! -x "$package_python" ]]; then
+    echo "Python 3.12 is required to build the Ubuntu 24.04 package: $package_python" >&2
     exit 1
 fi
 
@@ -75,7 +80,7 @@ if [[ -z "$wheel" ]]; then
     echo "The Asteroid CLI wheel was not produced." >&2
     exit 1
 fi
-uv pip install --target "$python_target" --python /usr/bin/python3 \
+uv pip install --target "$python_target" --python "$package_python" \
     --requirement "$temporary/requirements.txt" \
     "$wheel"
 

@@ -150,8 +150,7 @@ the [Asteroid Quickstart](QUICKSTART.md).
 
 The Ubuntu x86_64 installer includes the Asteroid CLI and a prebuilt QNX/QEMU
 reference image. You do not need the QNX SDK to use this packaged reference.
-This `.deb` targets amd64 Debian/Ubuntu hosts with Python 3.12 or newer; the
-currently supported end-user target is Ubuntu 24.04+ amd64 with working KVM.
+This `.deb` targets Ubuntu 24.04 amd64 with Python 3.12 and working KVM.
 Other operating systems, CPU architectures, and Debian-family releases are not
 validated by this package.
 Download the `.deb`, open a terminal in its download directory, and install it:

@@ -6,4 +6,4 @@ export ASTEROID_PACKAGE_MODE=1
 export ASTEROID_STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/asteroid"
 export PYTHONPATH="/opt/asteroid/python${PYTHONPATH:+:$PYTHONPATH}"
 
-exec /usr/bin/python3 -c 'from asteroid_cli.setup_gui import main; main()' "$@"
+exec /usr/bin/python3.12 -c 'from asteroid_cli.setup_gui import main; main()' "$@"

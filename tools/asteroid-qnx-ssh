@@ -74,8 +74,8 @@ def main() -> int:
             "set -C; umask 077; "
             f"trap 'rm -f -- {temporary_path}' EXIT; "
             f"cat > {temporary_path} && "
-            f"chown 0:1003 {temporary_path} && "
-            f"chmod 0640 {temporary_path} && "
+            f"chown 1003:1003 {temporary_path} && "
+            f"chmod 0600 {temporary_path} && "
             f"mv -f {temporary_path} /tmp/asteroid-camera-frame.png"
         )
     else:

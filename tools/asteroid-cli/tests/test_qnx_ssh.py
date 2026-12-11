@@ -135,8 +135,8 @@ def test_camera_frame_command_sends_png_over_pinned_ssh(
         r"set -C; umask 077; trap 'rm -f -- "
         r"/tmp/\.asteroid-camera-frame-[0-9a-f]{32}' EXIT; "
         r"cat > /tmp/\.asteroid-camera-frame-[0-9a-f]{32} && "
-        r"chown 0:1003 /tmp/\.asteroid-camera-frame-[0-9a-f]{32} && "
-        r"chmod 0640 /tmp/\.asteroid-camera-frame-[0-9a-f]{32} && "
+        r"chown 1003:1003 /tmp/\.asteroid-camera-frame-[0-9a-f]{32} && "
+        r"chmod 0600 /tmp/\.asteroid-camera-frame-[0-9a-f]{32} && "
         r"mv -f /tmp/\.asteroid-camera-frame-[0-9a-f]{32} "
         r"/tmp/asteroid-camera-frame\.png",
         command[-1],
